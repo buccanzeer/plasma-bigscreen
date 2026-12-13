@@ -5,12 +5,12 @@
  */
 
 #include "devicewatcher.h"
+#include "windowfocustracker.h"
 
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
-#include <QFileInfo>
 
 #include <sys/inotify.h>
 #include <unistd.h>
@@ -65,6 +65,14 @@ void DeviceWatcher::addDevicePath(const QString &devicePath)
         return;
     }
 
+    if (!m_focus) {
+        m_focus = new WindowFocusTracker(this);
+        connect(m_focus, &WindowFocusTracker::changed, this, [this](bool applicationsChanged) {
+            if (applicationsChanged || !m_focusRules.isEmpty()) {
+                updateFromReaders();
+            }
+        });
+    }
     m_devicePaths.insert(devicePath);
     m_watchDescriptors.insert(wd, devicePath);
 
@@ -87,10 +95,11 @@ void DeviceWatcher::removeDevicePath(const QString &devicePath)
         }
     }
 
-    if (m_devicePaths.isEmpty() && m_othersUsingDevice) {
-        m_othersUsingDevice = false;
-        Q_EMIT otherProcessesChanged(false);
+    if (m_devicePaths.isEmpty()) {
+        delete m_focus;
+        m_focus = nullptr;
     }
+    checkDeviceAccess();
 }
 
 void DeviceWatcher::onInotifyEvent()
@@ -112,49 +121,109 @@ void DeviceWatcher::recheck()
 
 void DeviceWatcher::checkDeviceAccess()
 {
-    bool othersFound = isDeviceOpenByOthers();
+    m_readers.clear();
+    const bool othersFound = !m_devicePaths.isEmpty() && scanReaders();
+    if (!othersFound || m_focusRules.isEmpty()) {
+        setOtherProcesses(othersFound);
+    }
+    updateFromReaders();
+}
 
+void DeviceWatcher::setFocusRules(const QStringList &applicationIds)
+{
+    const QSet<QString> rules(applicationIds.cbegin(), applicationIds.cend());
+    if (m_focusRules == rules) {
+        return;
+    }
+    m_focusRules = rules;
+    checkDeviceAccess();
+}
+
+void DeviceWatcher::updateFromReaders()
+{
+    if (!m_focus || (m_readers.isEmpty() && !m_othersUsingDevice)) {
+        return;
+    }
+
+    const auto windows = m_focus->snapshot();
+    const auto applications = readerApplications(windows);
+    if (!m_focusRules.isEmpty()) {
+        setOtherProcesses(shouldSuppressInput(m_readers, m_focusRules, applications, windows, m_focus->showingDesktop()));
+    }
+
+    QStringList observed;
+    for (auto it = applications.cbegin(); it != applications.cend(); ++it) {
+        const auto &candidate = it.value();
+        if (candidate.id.isEmpty() || it.key() == m_myPid) {
+            continue;
+        }
+        // With no exceptions the normal scan stops at the first reader.
+        // Only inspect identified application processes for the shortlist.
+        const bool isReader = m_focusRules.isEmpty() ? readsController(it.key()) : m_readers.value(it.key()) == candidate.startTime;
+        if (isReader && processStartTime(it.key()) == candidate.startTime) {
+            observed.append(candidate.id);
+        }
+    }
+    if (!observed.isEmpty()) {
+        Q_EMIT applicationsObserved(observed);
+    }
+}
+
+void DeviceWatcher::setOtherProcesses(bool othersFound)
+{
     if (othersFound != m_othersUsingDevice) {
         m_othersUsingDevice = othersFound;
         Q_EMIT otherProcessesChanged(othersFound);
     }
 }
 
-bool DeviceWatcher::isDeviceOpenByOthers() const
+bool DeviceWatcher::scanReaders()
 {
     QDir procDir(QStringLiteral("/proc"));
-    const auto entries = procDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    const auto entries = procDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Unsorted);
 
     for (const QString &entry : entries) {
         bool ok;
-        qint64 pid = entry.toLongLong(&ok);
+        const qint64 pid = entry.toLongLong(&ok);
         if (!ok || pid == m_myPid) {
             continue;
         }
 
-        QString fdDirPath = QStringLiteral("/proc/%1/fd").arg(pid);
-        QDir fdDir(fdDirPath);
-        if (!fdDir.exists()) {
+        const auto startTime = m_focusRules.isEmpty() ? 0 : processStartTime(pid);
+        if (!readsController(pid)) {
+            continue;
+        }
+        if (m_focusRules.isEmpty()) {
+            return true;
+        }
+        m_readers.insert(pid, startTime == processStartTime(pid) ? startTime : 0);
+    }
+
+    return !m_readers.isEmpty();
+}
+
+bool DeviceWatcher::readsController(qint64 pid) const
+{
+    const QString fdDirPath = QStringLiteral("/proc/%1/fd").arg(pid);
+    const QDir fdDir(fdDirPath);
+    if (!fdDir.exists()) {
+        return false;
+    }
+
+    // /proc fd entries are links, including links to character devices.
+    const auto fds = fdDir.entryList(QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDir::Unsorted);
+    for (const QString &fd : fds) {
+        const QString target = QFile::symLinkTarget(fdDirPath + QLatin1Char('/') + fd);
+        if (!m_devicePaths.contains(target)) {
             continue;
         }
 
-        const auto fds = fdDir.entryList(QDir::NoDotAndDotDot);
-        for (const QString &fd : fds) {
-            QString target = QFile::symLinkTarget(fdDirPath + QLatin1Char('/') + fd);
-
-            if (m_devicePaths.contains(target)) {
-                // Check process name only when we find a match
-                QFile commFile(QStringLiteral("/proc/%1/comm").arg(pid));
-                if (commFile.open(QIODevice::ReadOnly)) {
-                    QString name = QString::fromUtf8(commFile.readLine()).trimmed();
-                    if (!s_ignoredProcesses.contains(name)) {
-                        return true;
-                    }
-                }
-                break;
-            }
+        // Check process name only when we find a matching descriptor.
+        QFile commFile(QStringLiteral("/proc/%1/comm").arg(pid));
+        if (commFile.open(QIODevice::ReadOnly)) {
+            return !s_ignoredProcesses.contains(QString::fromUtf8(commFile.readLine()).trimmed());
         }
+        return false;
     }
-
     return false;
 }

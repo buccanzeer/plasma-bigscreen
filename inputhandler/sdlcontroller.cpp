@@ -97,6 +97,20 @@ SdlController::SdlController()
         updateAutomaticSuppression();
     });
 
+    connect(InputHandlerSettings::self(), &InputHandlerSettings::focusAwareApplicationsChanged, this, &SdlController::updateFocusRules);
+    connect(m_deviceWatcher, &DeviceWatcher::applicationsObserved, this, [](const QStringList &applications) {
+        auto *settings = InputHandlerSettings::self();
+        auto observed = settings->observedControllerApplications();
+        observed.append(applications);
+        observed.removeDuplicates();
+        if (observed != settings->observedControllerApplications()) {
+            observed.sort();
+            settings->setObservedControllerApplications(observed);
+            settings->save();
+        }
+    });
+    updateFocusRules();
+
     // Set up polling timer
     m_pollTimer = new QTimer(this);
     connect(m_pollTimer, &QTimer::timeout, this, &SdlController::poll);
@@ -245,8 +259,16 @@ void SdlController::setAutoSuppressInput(bool enabled)
     settings->setAutoSuppressInput(enabled);
     settings->save();
 
+    updateFocusRules();
     updateAutomaticSuppression();
     Q_EMIT autoSuppressInputChanged(enabled);
+}
+
+void SdlController::updateFocusRules()
+{
+    if (m_deviceWatcher) {
+        m_deviceWatcher->setFocusRules(m_autoSuppressInput ? InputHandlerSettings::focusAwareApplications() : QStringList{});
+    }
 }
 
 void SdlController::updateAutomaticSuppression()

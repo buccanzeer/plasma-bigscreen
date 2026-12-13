@@ -25,6 +25,10 @@ InputHandlerDBus::InputHandlerDBus(QObject *parent)
 {
     new InputhandlerAdaptor(this);
 
+    auto *settings = InputHandlerSettings::self();
+    connect(settings, &InputHandlerSettings::observedControllerApplicationsChanged, this, &InputHandlerDBus::observedControllerApplicationsChanged);
+    connect(settings, &InputHandlerSettings::focusAwareApplicationsChanged, this, &InputHandlerDBus::focusAwareApplicationsChanged);
+
     QDBusConnection sessionBus = QDBusConnection::sessionBus();
 
     if (!sessionBus.registerService(QStringLiteral("org.kde.plasma.bigscreen.inputhandler"))) {
@@ -125,6 +129,34 @@ void InputHandlerDBus::setAutoSuppressInput(bool enabled)
         return;
     }
     m_sdlController->setAutoSuppressInput(enabled);
+}
+
+QStringList InputHandlerDBus::observedControllerApplications() const
+{
+    return InputHandlerSettings::self()->observedControllerApplications();
+}
+
+QStringList InputHandlerDBus::focusAwareApplications() const
+{
+    return InputHandlerSettings::self()->focusAwareApplications();
+}
+
+void InputHandlerDBus::setFocusAwareApplication(const QString &applicationId, bool enabled)
+{
+    auto rules = focusAwareApplications();
+    if (applicationId.isEmpty() || rules.contains(applicationId) == enabled) {
+        return;
+    }
+
+    if (enabled) {
+        rules.append(applicationId);
+        rules.sort();
+    } else {
+        rules.removeAll(applicationId);
+    }
+    auto *settings = InputHandlerSettings::self();
+    settings->setFocusAwareApplications(rules);
+    settings->save();
 }
 
 bool InputHandlerDBus::isEnabled() const

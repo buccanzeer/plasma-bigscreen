@@ -9,6 +9,8 @@
 #include <QSocketNotifier>
 #include <QString>
 
+class WindowFocusTracker;
+
 /**
  * Uses inotify to watch input devices for open/close events.
  * When another process opens a monitored device, scans /proc to identify it.
@@ -30,14 +32,23 @@ public:
     }
 
     void recheck();
+    void setFocusRules(const QStringList &applicationIds);
 
 Q_SIGNALS:
     void otherProcessesChanged(bool othersUsingDevice);
+    void applicationsObserved(const QStringList &applications);
 
 private:
     void onInotifyEvent();
     void checkDeviceAccess();
-    bool isDeviceOpenByOthers() const;
+    bool scanReaders();
+    bool readsController(qint64 pid) const;
+    void updateFromReaders();
+    void setOtherProcesses(bool found);
+
+    WindowFocusTracker *m_focus = nullptr;
+    QSet<QString> m_focusRules;
+    QHash<qint64, quint64> m_readers;
 
     int m_inotifyFd = -1;
     QSocketNotifier *m_notifier = nullptr;

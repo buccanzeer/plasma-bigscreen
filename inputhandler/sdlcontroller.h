@@ -122,6 +122,7 @@ private:
     void addDevice(SDL_JoystickID instanceId);
     void removeDevice(SDL_JoystickID instanceId);
     void releasePressedInput();
+    void updateFocusRules();
     void updateAutomaticSuppression();
     // Resolve the layers - ignore-suppression, manual, automatic - and apply the result.
     void applySuppressionState(bool automatic);

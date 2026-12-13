@@ -1,0 +1,39 @@
+// SPDX-FileCopyrightText: 2026 buccanzeer <github@pirate.nz>
+// SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+
+#pragma once
+
+#include <QHash>
+#include <QSet>
+#include <QString>
+
+struct WindowFocus {
+    qint64 pid;
+    quint64 startTime;
+    QString applicationId;
+    bool active;
+    bool activeTransient;
+};
+
+struct ProcessIdentity {
+    qint64 parentPid = 0;
+    quint64 startTime = 0;
+};
+
+ProcessIdentity processIdentity(qint64 pid);
+quint64 processStartTime(qint64 pid);
+
+struct ReaderApplication {
+    QString id;
+    quint64 startTime = 0;
+};
+
+using ReaderApplications = QHash<qint64, ReaderApplication>;
+using ControllerReaders = QHash<qint64, quint64>; // PID to /proc start time
+
+ReaderApplications readerApplications(const QList<WindowFocus> &windows);
+bool shouldSuppressInput(const ControllerReaders &readers,
+                         const QSet<QString> &rules,
+                         const ReaderApplications &applications,
+                         const QList<WindowFocus> &windows,
+                         bool showingDesktop);
