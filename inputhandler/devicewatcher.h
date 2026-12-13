@@ -35,7 +35,7 @@ public:
     void setFocusRules(const QStringList &applicationIds);
 
 Q_SIGNALS:
-    void otherProcessesChanged(bool othersUsingDevice);
+    void otherProcessesChanged(bool othersUsingDevice, bool focusChange);
     void applicationsObserved(const QStringList &applications);
 
 private:
@@ -43,8 +43,8 @@ private:
     void checkDeviceAccess();
     bool scanReaders();
     bool readsController(qint64 pid) const;
-    void updateFromReaders();
-    void setOtherProcesses(bool found);
+    void updateFromReaders(bool focusChange);
+    void setOtherProcesses(bool found, bool focusChange = false);
 
     WindowFocusTracker *m_focus = nullptr;
     QSet<QString> m_focusRules;

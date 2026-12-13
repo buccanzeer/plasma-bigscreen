@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <QDeadlineTimer>
 #include <QMap>
 #include <QObject>
 #include <QSet>
@@ -112,7 +113,7 @@ public:
 Q_SIGNALS:
     void controllerAdded(const QString &name);
     void controllerRemoved(const QString &name);
-    void isSuppressInputChanged(bool suppressed, bool automatic); // automatic - whether it was changed by the DeviceWatcher
+    void isSuppressInputChanged(bool suppressed, bool automatic); // automatic excludes manual and overlay transitions
     void autoSuppressInputChanged(bool enabled);
 
 private Q_SLOTS:
@@ -132,6 +133,7 @@ private:
     bool m_suppressInput = false;
     bool m_autoSuppressInput = true;
     bool m_manualSuppressInput = false; // Manually set via D-Bus
+    QDeadlineTimer m_overlayRestore;
     bool m_ignoreSuppression = false; // Scoped request to ignore suppression, outranks manual and automatic
     SDL_JoystickID m_lastActiveInstanceId = -1;
     DeviceWatcher *m_deviceWatcher = nullptr;

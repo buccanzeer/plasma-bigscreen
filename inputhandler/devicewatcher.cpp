@@ -69,7 +69,7 @@ void DeviceWatcher::addDevicePath(const QString &devicePath)
         m_focus = new WindowFocusTracker(this);
         connect(m_focus, &WindowFocusTracker::changed, this, [this](bool applicationsChanged) {
             if (applicationsChanged || !m_focusRules.isEmpty()) {
-                updateFromReaders();
+                updateFromReaders(true);
             }
         });
     }
@@ -126,7 +126,7 @@ void DeviceWatcher::checkDeviceAccess()
     if (!othersFound || m_focusRules.isEmpty()) {
         setOtherProcesses(othersFound);
     }
-    updateFromReaders();
+    updateFromReaders(false);
 }
 
 void DeviceWatcher::setFocusRules(const QStringList &applicationIds)
@@ -139,7 +139,7 @@ void DeviceWatcher::setFocusRules(const QStringList &applicationIds)
     checkDeviceAccess();
 }
 
-void DeviceWatcher::updateFromReaders()
+void DeviceWatcher::updateFromReaders(bool focusChange)
 {
     if (!m_focus || (m_readers.isEmpty() && !m_othersUsingDevice)) {
         return;
@@ -148,7 +148,7 @@ void DeviceWatcher::updateFromReaders()
     const auto windows = m_focus->snapshot();
     const auto applications = readerApplications(windows);
     if (!m_focusRules.isEmpty()) {
-        setOtherProcesses(shouldSuppressInput(m_readers, m_focusRules, applications, windows, m_focus->showingDesktop()));
+        setOtherProcesses(shouldSuppressInput(m_readers, m_focusRules, applications, windows, m_focus->showingDesktop()), focusChange);
     }
 
     QStringList observed;
@@ -169,11 +169,11 @@ void DeviceWatcher::updateFromReaders()
     }
 }
 
-void DeviceWatcher::setOtherProcesses(bool othersFound)
+void DeviceWatcher::setOtherProcesses(bool othersFound, bool focusChange)
 {
     if (othersFound != m_othersUsingDevice) {
         m_othersUsingDevice = othersFound;
-        Q_EMIT otherProcessesChanged(othersFound);
+        Q_EMIT otherProcessesChanged(othersFound, focusChange);
     }
 }
 

@@ -91,10 +91,13 @@ SdlController::SdlController()
 
     // Watch for other processes listening to the controller
     m_deviceWatcher = new DeviceWatcher(this);
-    connect(m_deviceWatcher, &DeviceWatcher::otherProcessesChanged, this, [this](bool othersUsing) {
+    connect(m_deviceWatcher, &DeviceWatcher::otherProcessesChanged, this, [this](bool othersUsing, bool focusChange) {
         qInfo() << "Other processes using device:" << othersUsing;
 
-        updateAutomaticSuppression();
+        // Focus can change several times as the overlay unmaps. Apply each
+        // decision immediately, but treat restoration as part of the overlay
+        // action so the shell does not announce a spurious controller handoff.
+        applySuppressionState(!focusChange || m_overlayRestore.hasExpired());
     });
 
     connect(InputHandlerSettings::self(), &InputHandlerSettings::focusAwareApplicationsChanged, this, &SdlController::updateFocusRules);
@@ -237,13 +240,17 @@ void SdlController::endIgnoreSuppression()
         return;
     }
 
-    m_ignoreSuppression = false;
-
-    // An inotify edge may have been missed while suppression was ignored.
+    // Recheck while the override still owns input. Otherwise the synchronous
+    // reader update can announce an automatic takeover before restoration.
     if (m_deviceWatcher) {
         m_deviceWatcher->recheck();
     }
 
+    // Closing Home can restore focus over multiple compositor frames. Group
+    // focus-only notifications for one HomeOverlaySidebar transition (400 ms).
+    // Device opens and closes still announce a takeover immediately.
+    m_overlayRestore.setRemainingTime(400);
+    m_ignoreSuppression = false;
     applySuppressionState(false);
 }
 
