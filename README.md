@@ -62,6 +62,14 @@ If CEC address detection fails, you can force the HDMI input used on the TV in
 HDMIPort=2 # Default: 0 for automatic detection
 ```
 
+#### Background controller applications
+
+Some apps keep the controller open after you switch away. In **Settings → Input → Input suppression**, leave automatic suppression on, choose an application and enable **Ignore this application in the background**. Turn the switch off to remove the exception. An app that still acts on background input may respond at the same time as the desktop.
+
+On Plasma Wayland, navigation resumes only when every detected reader qualifies for an exception. A focused app, a focused game launched by the reader, or uncertain window identity keeps navigation suppressed. Manual suppression and the Home overlay retain their existing precedence.
+
+The picker lists apps seen using a controller and apps with saved exceptions. **Show all apps** expands the list. The handler saves observed desktop IDs in `ObservedControllerApplications` and exceptions in `FocusAwareApplications` under `[General]` in `plasma-bigscreen-inputhandlerrc`. Observing an app never enables an exception.
+
 ### Test on a development machine
 
 It is recommended to use `kde-builder` to build this from source.
@@ -91,6 +99,7 @@ See [this wiki page](https://invent.kde.org/plasma/plasma-bigscreen/-/wikis/Buil
 - Notifications
 - PlasmaQuick
 - KIO
+- KService
 - Wayland
 - WindowSystem
 - [KDE Connect](https://invent.kde.org/network/kdeconnect-kde)
@@ -98,6 +107,7 @@ See [this wiki page](https://invent.kde.org/plasma/plasma-bigscreen/-/wikis/Buil
 
 ### Other dependencies
 
+- Plasma Wayland Protocols, wayland-scanner and Qt Wayland Scanner Tools
 - QCoro
 - SDL (for game controller support)
 - libcec (optional: for TV Controller support)

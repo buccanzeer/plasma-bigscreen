@@ -7,7 +7,10 @@
 #include "inputsettings.h"
 #include "inputhandlerinterface.h"
 
+#include <KApplicationTrader>
 #include <KPluginFactory>
+#include <KSycoca>
+#include <QCollator>
 #include <QDBusArgument>
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
@@ -15,6 +18,8 @@
 #include <QDBusVariant>
 #include <QDebug>
 #include <QTimer>
+#include <algorithm>
+#include <utility>
 
 K_PLUGIN_CLASS_WITH_JSON(InputSettings, "kcm_mediacenter_input.json")
 
@@ -65,6 +70,8 @@ InputSettings::InputSettings(QObject *parent, const KPluginMetaData &data)
                                                this))
 {
     setButtons(NoAdditionalButton);
+
+    connect(KSycoca::self(), qOverload<>(&KSycoca::databaseChanged), this, &InputSettings::updateApplications);
 
     connect(m_serviceWatcher, &QDBusServiceWatcher::serviceRegistered, this, &InputSettings::connectToService);
     connect(m_serviceWatcher, &QDBusServiceWatcher::serviceUnregistered, this, &InputSettings::disconnectFromService);
@@ -159,6 +166,76 @@ void InputSettings::setAutoSuppressInput(bool enabled)
     updateFromService();
 }
 
+bool InputSettings::focusRulesAvailable() const
+{
+    return m_focusRulesAvailable;
+}
+
+QStringList InputSettings::focusAwareApplications() const
+{
+    return m_focusAwareApplications;
+}
+
+QStringList InputSettings::observedControllerApplications() const
+{
+    return m_observedControllerApplications;
+}
+
+QVariantList InputSettings::applications() const
+{
+    return m_applications;
+}
+
+void InputSettings::updateApplications()
+{
+    QHash<QString, QString> names;
+    if (m_focusRulesAvailable) {
+        const auto services = KApplicationTrader::query([](const KService::Ptr &service) {
+            return !service->noDisplay() && service->showOnCurrentPlatform() && !service->desktopEntryName().isEmpty();
+        });
+        for (const auto &service : services) {
+            names.insert(service->desktopEntryName(), service->name());
+        }
+    }
+    // Keep saved rules removable even after uninstalling an application.
+    for (const auto &id : m_focusAwareApplications) {
+        if (!names.contains(id)) {
+            names.insert(id, id);
+        }
+    }
+
+    auto ids = names.keys();
+    QCollator collator;
+    std::sort(ids.begin(), ids.end(), [&](const QString &left, const QString &right) {
+        const int order = collator.compare(names.value(left), names.value(right));
+        return order == 0 ? left < right : order < 0;
+    });
+
+    QVariantList result;
+    result.reserve(ids.size());
+    for (const auto &id : ids) {
+        result.append(QVariantMap{{u"id"_s, id}, {u"name"_s, names.value(id)}});
+    }
+    if (m_applications != result) {
+        m_applications = std::move(result);
+        Q_EMIT applicationsChanged();
+    }
+}
+
+void InputSettings::setFocusAwareApplication(const QString &applicationId, bool enabled)
+{
+    if (!m_interface || !m_focusRulesAvailable || applicationId.isEmpty()) {
+        return;
+    }
+
+    QDBusPendingReply<> reply = m_interface->setFocusAwareApplication(applicationId, enabled);
+    reply.waitForFinished();
+    if (reply.isError()) {
+        qWarning() << "Failed to update focus-aware application:" << reply.error().message();
+    }
+    updateFromService();
+}
+
 QVariantList InputSettings::connectedControllers() const
 {
     return m_connectedControllers;
@@ -208,6 +285,8 @@ void InputSettings::connectToService()
     connect(m_interface, &OrgKdePlasmaBigscreenInputhandlerInterface::hdmiPortChanged, this, &InputSettings::scheduleUpdateFromService);
     connect(m_interface, &OrgKdePlasmaBigscreenInputhandlerInterface::autoSuppressInputChanged, this, &InputSettings::scheduleUpdateFromService);
     connect(m_interface, &OrgKdePlasmaBigscreenInputhandlerInterface::connectedControllersChanged, this, &InputSettings::scheduleUpdateFromService);
+    connect(m_interface, &OrgKdePlasmaBigscreenInputhandlerInterface::focusAwareApplicationsChanged, this, &InputSettings::scheduleUpdateFromService);
+    connect(m_interface, &OrgKdePlasmaBigscreenInputhandlerInterface::observedControllerApplicationsChanged, this, &InputSettings::scheduleUpdateFromService);
 
     m_serviceAvailable = true;
     Q_EMIT serviceAvailableChanged();
@@ -225,6 +304,14 @@ void InputSettings::disconnectFromService()
     if (m_serviceAvailable) {
         m_serviceAvailable = false;
         Q_EMIT serviceAvailableChanged();
+    }
+
+    if (m_focusRulesAvailable) {
+        m_focusRulesAvailable = false;
+        m_focusAwareApplications.clear();
+        m_observedControllerApplications.clear();
+        updateApplications();
+        Q_EMIT focusRulesChanged();
     }
 
     if (!m_connectedControllers.isEmpty()) {
@@ -282,6 +369,21 @@ void InputSettings::updateFromService()
     if (m_autoSuppressInput != autoSuppressInput) {
         m_autoSuppressInput = autoSuppressInput;
         Q_EMIT autoSuppressInputChanged();
+    }
+
+    // The running handler may predate the settings module after an upgrade.
+    const auto rules = m_interface->focusAwareApplications();
+    const bool available = !m_interface->lastError().isValid();
+    const auto observed = available ? m_interface->observedControllerApplications() : QStringList{};
+    const bool rulesChanged = available != m_focusRulesAvailable || rules != m_focusAwareApplications;
+    if (rulesChanged || observed != m_observedControllerApplications) {
+        m_focusRulesAvailable = available;
+        m_focusAwareApplications = rules;
+        m_observedControllerApplications = observed;
+        if (rulesChanged) {
+            updateApplications();
+        }
+        Q_EMIT focusRulesChanged();
     }
 
     QDBusPendingReply<QVariantList> reply = m_interface->connectedControllers();

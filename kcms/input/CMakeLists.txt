@@ -20,4 +20,5 @@ target_link_libraries(kcm_mediacenter_input
     Qt::DBus
     KF6::KCMUtilsQuick
     KF6::I18n
+    KF6::Service
 )
