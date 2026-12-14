@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QUrl>
 
 #include <algorithm>
 
@@ -96,13 +97,19 @@ ReaderApplications readerApplications(const QList<WindowFocus> &windows)
         if (executable.isEmpty()) {
             continue;
         }
+        // An executable can host several applications. Compare the full
+        // argument list for a URL-free desktop launch before using its identity.
+        auto command = KIO::DesktopExecParser(*service, {}).resultingArguments();
+        if (command.isEmpty() || QFileInfo(command.takeFirst()).canonicalFilePath() != executable) {
+            continue;
+        }
         auto child = identity;
         while (child.parentPid > 1) {
             const auto parent = processIdentity(child.parentPid);
             if (!parent.startTime || parent.startTime > child.startTime) {
                 break;
             }
-            if (processExecutable(child.parentPid, parent.startTime) == executable) {
+            if (processMatchesCommand(child.parentPid, parent.startTime, executable, command)) {
                 // Never override missing or conflicting identity on the reader's own window.
                 const auto ownWindow = direct.constFind(child.parentPid);
                 if (ownWindow == direct.cend()) {

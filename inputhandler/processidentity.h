@@ -3,7 +3,7 @@
 
 #pragma once
 
-#include <QString>
+#include <QStringList>
 
 struct ProcessIdentity {
     qint64 parentPid = 0;
@@ -13,7 +13,7 @@ struct ProcessIdentity {
 ProcessIdentity processIdentity(qint64 pid);
 quint64 processStartTime(qint64 pid);
 
-QString processExecutable(qint64 pid, quint64 startTime);
+bool processMatchesCommand(qint64 pid, quint64 startTime, const QString &executable, const QStringList &arguments);
 
 enum class ProcessAncestry {
     Unrelated,

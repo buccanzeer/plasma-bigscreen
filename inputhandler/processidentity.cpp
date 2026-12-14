@@ -33,10 +33,32 @@ quint64 processStartTime(qint64 pid)
     return processIdentity(pid).startTime;
 }
 
-QString processExecutable(qint64 pid, quint64 startTime)
+bool processMatchesCommand(qint64 pid, quint64 startTime, const QString &executable, const QStringList &arguments)
 {
-    const auto target = QFileInfo(QStringLiteral("/proc/%1/exe").arg(pid)).canonicalFilePath();
-    return processStartTime(pid) == startTime ? target : QString{};
+    const auto directory = QStringLiteral("/proc/%1/").arg(pid);
+    if (QFileInfo(directory + QStringLiteral("exe")).canonicalFilePath() != executable) {
+        return false;
+    }
+
+    QFile cmdline(directory + QStringLiteral("cmdline"));
+    if (!cmdline.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    auto command = cmdline.readAll();
+    if (!command.endsWith('\0')) {
+        return false;
+    }
+    command.chop(1);
+    const auto fields = command.split('\0');
+    if (fields.size() != arguments.size() + 1) {
+        return false;
+    }
+    for (qsizetype i = 0; i < arguments.size(); ++i) {
+        if (fields[i + 1] != arguments[i].toLocal8Bit()) {
+            return false;
+        }
+    }
+    return processStartTime(pid) == startTime;
 }
 
 ProcessAncestry processAncestry(qint64 pid, quint64 startTime, qint64 ancestorPid, quint64 ancestorStartTime)

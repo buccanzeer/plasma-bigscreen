@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "../devicewatcher.h"
+#include "../processidentity.h"
 #include "window-management-server.h"
 
 #include <KSycoca>
@@ -184,11 +185,11 @@ class DeviceWatcherTest : public QObject
         QCOMPARE(QProcess::execute(u"kbuildsycoca6"_s, {u"--noincremental"_s}), 0);
     }
 
+    QTemporaryDir sandbox;
+
 private Q_SLOTS:
-    void routingAndDatabaseChanges()
+    void initTestCase()
     {
-        using enum AutomaticDestination;
-        QTemporaryDir sandbox;
         QVERIFY(sandbox.isValid());
         const auto home = sandbox.path().toLocal8Bit();
         qputenv("XDG_RUNTIME_DIR", home);
@@ -198,12 +199,103 @@ private Q_SLOTS:
         qputenv("XDG_DATA_DIRS", home);
         qputenv("XDG_CONFIG_DIRS", home);
         qputenv("WAYLAND_DISPLAY", "test-wayland");
+        qunsetenv("DISPLAY");
         qunsetenv("WAYLAND_SOCKET");
 
         QVERIFY(QDir(sandbox.path()).mkdir(u"applications"_s));
+    }
+
+    void sharedLauncher_data()
+    {
+        QTest::addColumn<bool>("alphaInstalled");
+        QTest::newRow("both-installed") << true;
+        QTest::newRow("only-beta-installed") << false;
+    }
+
+    void sharedLauncher()
+    {
+        QFETCH(bool, alphaInstalled);
+        const auto executable = QCoreApplication::applicationFilePath();
+        const auto writeLauncher = [&](const QString &id, const QByteArray &mode) {
+            QFile entry(sandbox.filePath(u"applications/"_s + id + u".desktop"_s));
+            QVERIFY(entry.open(QIODevice::WriteOnly));
+            QVERIFY(entry.write("[Desktop Entry]\nType=Application\nName=Launcher\nExec=\"" + executable.toUtf8() + "\" " + mode + "\n") > 0);
+        };
+        if (alphaInstalled) {
+            writeLauncher(u"org.example.Alpha"_s, "--alpha");
+        } else {
+            QFile alphaEntry(sandbox.filePath(u"applications/org.example.Alpha.desktop"_s));
+            QVERIFY(!alphaEntry.exists() || alphaEntry.remove());
+        }
+        const auto beta = u"org.example.Beta"_s;
+        writeLauncher(beta, "--beta");
+        const auto second = u"org.example.Second"_s;
+        writeEntry(sandbox.filePath(u"applications/org.example.Second.desktop"_s));
+        rebuildDatabase();
+
+        PseudoTerminal firstTerminal;
+        PseudoTerminal secondTerminal;
+        const auto firstPath = firstTerminal.open();
+        const auto secondPath = secondTerminal.open();
+        QVERIFY(!firstPath.isEmpty() && !secondPath.isEmpty());
+        QProcess alpha;
+        alpha.start(executable, {u"--alpha"_s, firstPath});
+        QVERIFY(alpha.waitForReadyRead());
+        const auto betaPid = alpha.readLine().trimmed().toUInt();
+        QVERIFY(betaPid);
+        QProcess secondReader;
+        startReader(secondReader, secondPath);
+
+        FocusServer server({{
+            {"org.example.Beta", betaPid},
+            {"org.example.Second", uint32_t(secondReader.processId())},
+            {"org.example.Other", uint32_t(QCoreApplication::applicationPid())},
+        }});
+        QVERIFY(server.start());
+
+        DeviceWatcher watcher;
+        SuppressionPolicy policy;
+        policy.update(AutomaticDestination::System, {});
+        QList<std::pair<bool, bool>> decisions;
+        connect(&watcher, &DeviceWatcher::destinationChanged, this, [&](AutomaticDestination destination) {
+            const auto result = policy.update(destination, {});
+            decisions.emplaceBack(result.suppressed, result.announce);
+        });
+        watcher.setFocusRules({beta, second});
+        QSignalSpy observations(&watcher, &DeviceWatcher::applicationsObserved);
+        watcher.addDevicePath(firstPath);
+        watcher.addDevicePath(secondPath);
+        // A direct observation from the second reader proves the snapshot is complete.
+        QTRY_VERIFY(!observations.isEmpty());
+        QStringList observed;
+        for (const auto &observation : observations) {
+            observed.append(observation.first().toStringList());
+        }
+        const auto destination = watcher.destination();
+
+        const QList<WindowFocus> windows{{betaPid, processStartTime(betaPid), beta, false, false}};
+        const auto applications = readerApplications(windows);
+        const auto showDesktop = automaticDestination({{alpha.processId(), processStartTime(alpha.processId())}}, {beta}, applications, windows, true);
+        const bool attributed = applications.contains(alpha.processId());
+
+        alpha.closeWriteChannel();
+        QVERIFY(alpha.waitForFinished());
+        secondReader.closeWriteChannel();
+        QVERIFY(secondReader.waitForFinished());
+        QCOMPARE(destination, AutomaticDestination::Unresolved);
+        QCOMPARE(observed, QStringList{second});
+        QCOMPARE(decisions, (QList<std::pair<bool, bool>>{{true, false}}));
+        QVERIFY(!attributed);
+        QCOMPARE(showDesktop, AutomaticDestination::Unresolved);
+    }
+
+    void routingAndDatabaseChanges()
+    {
+        using enum AutomaticDestination;
         const auto readerEntry = sandbox.filePath(u"applications/org.example.Reader.desktop"_s);
         writeEntry(readerEntry);
         writeEntry(sandbox.filePath(u"applications/org.example.Second.desktop"_s));
+        rebuildDatabase();
         PseudoTerminal firstTerminal;
         PseudoTerminal secondTerminal;
         const auto firstPath = firstTerminal.open();
@@ -288,5 +380,34 @@ private Q_SLOTS:
     }
 };
 
-QTEST_GUILESS_MAIN(DeviceWatcherTest)
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    const auto arguments = app.arguments();
+    if (arguments.value(1) == u"--beta") {
+        QFile input;
+        if (!input.open(stdin, QIODevice::ReadOnly)) {
+            return 1;
+        }
+        input.readAll();
+        return 0;
+    }
+    if (arguments.value(1) == u"--alpha") {
+        QFile terminal(arguments.value(2));
+        if (!terminal.open(QIODevice::ReadOnly)) {
+            return 1;
+        }
+        QProcess beta;
+        beta.setInputChannelMode(QProcess::ForwardedInputChannel);
+        beta.start(app.applicationFilePath(), {u"--beta"_s});
+        if (!beta.waitForStarted()) {
+            return 1;
+        }
+        fprintf(stdout, "%lld\n", static_cast<long long>(beta.processId()));
+        fflush(stdout);
+        return beta.waitForFinished(-1) ? beta.exitCode() : 1;
+    }
+    DeviceWatcherTest test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "devicewatchertest.moc"
