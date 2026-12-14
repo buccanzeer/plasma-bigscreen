@@ -13,11 +13,7 @@ struct ProcessIdentity {
 ProcessIdentity processIdentity(qint64 pid);
 quint64 processStartTime(qint64 pid);
 
-bool processMatchesCommand(qint64 pid,
-                           quint64 startTime,
-                           const QString &executable,
-                           const QStringList &arguments,
-                           const QString &workingDirectory);
+bool processMatchesArguments(qint64 pid, quint64 startTime, const QStringList &arguments, const QString &workingDirectory);
 
 enum class ProcessAncestry {
     Unrelated,
@@ -26,3 +22,7 @@ enum class ProcessAncestry {
 };
 
 ProcessAncestry processAncestry(qint64 pid, quint64 startTime, qint64 ancestorPid, quint64 ancestorStartTime);
+
+QString processExecutable(qint64 pid);
+QString processControlGroup(qint64 pid);
+bool holdsApplicationPipe(qint64 pid, const QString &desktopId);

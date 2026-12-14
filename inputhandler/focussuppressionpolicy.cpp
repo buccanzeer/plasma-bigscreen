@@ -53,7 +53,7 @@ static AutomaticDestination applicationFocus(const ReaderApplication &applicatio
     return hasWindow && !missingMetadata && !unknownAncestry ? System : Unresolved;
 }
 
-ReaderApplications readerApplications(const QList<WindowFocus> &windows)
+ReaderApplications readerApplications(const QList<WindowFocus> &windows, const LaunchMatch &matchesLaunch)
 {
     ReaderApplications direct;
     const auto addCandidate = [](ReaderApplications &map, qint64 pid, quint64 startTime, const QString &id) {
@@ -110,7 +110,16 @@ ReaderApplications readerApplications(const QList<WindowFocus> &windows)
             if (!parent.startTime || parent.startTime > child.startTime) {
                 break;
             }
-            if (processMatchesCommand(child.parentPid, parent.startTime, executable, command, workingDirectory)) {
+            // A wrapper may have started a different executable. Never use
+            // provenance to override mismatched arguments of the same program.
+            const auto programPath = processExecutable(child.parentPid);
+            bool matches = false;
+            if (programPath == executable) {
+                matches = processMatchesArguments(child.parentPid, parent.startTime, command, workingDirectory);
+            } else if (matchesLaunch && !programPath.isEmpty()) {
+                matches = matchesLaunch(child.parentPid, parent.startTime, it.key(), id, service->entryPath());
+            }
+            if (matches) {
                 // Never override missing or conflicting identity on the reader's own window.
                 const auto ownWindow = direct.constFind(child.parentPid);
                 if (ownWindow == direct.cend()) {

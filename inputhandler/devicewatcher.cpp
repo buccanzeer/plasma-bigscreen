@@ -4,6 +4,7 @@
  *   SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
  */
 
+#include "applicationlaunch.h"
 #include "processidentity.h"
 #include "devicewatcher.h"
 #include "windowfocustracker.h"
@@ -43,7 +44,11 @@ DeviceWatcher::DeviceWatcher(QObject *parent)
 
     m_notifier = new QSocketNotifier(m_inotifyFd, QSocketNotifier::Read, this);
     connect(m_notifier, &QSocketNotifier::activated, this, &DeviceWatcher::onInotifyEvent);
-    connect(KSycoca::self(), qOverload<>(&KSycoca::databaseChanged), this, &DeviceWatcher::updateFromReaders, Qt::QueuedConnection);
+    connect(KSycoca::self(), qOverload<>(&KSycoca::databaseChanged), this, [this] {
+        qDeleteAll(m_launches);
+        m_launches.clear();
+        updateFromReaders();
+    }, Qt::QueuedConnection);
 }
 
 DeviceWatcher::~DeviceWatcher()
@@ -128,6 +133,15 @@ void DeviceWatcher::checkDeviceAccess()
 {
     m_readers.clear();
     const bool othersFound = !m_devicePaths.isEmpty() && scanReaders();
+    m_launches.removeIf([this, othersFound](auto it) {
+        const auto pid = it.key();
+        const auto start = m_focusRules.isEmpty() ? processStartTime(pid) : m_readers.value(pid);
+        if (othersFound && it.value()->current(start) && (!m_focusRules.isEmpty() || readsController(pid))) {
+            return false;
+        }
+        delete it.value();
+        return true;
+    });
     if (!othersFound) {
         m_observedReaders.clear();
     } else {
@@ -157,6 +171,30 @@ void DeviceWatcher::setFocusRules(const QStringList &applicationIds)
     checkDeviceAccess();
 }
 
+bool DeviceWatcher::matchesLaunch(qint64 reader, quint64 startTime, qint64 helper, const QString &id, const QString &desktopFile)
+{
+    if (reader == m_myPid || (!m_focusRules.isEmpty() && m_readers.value(reader) != startTime)) {
+        return false;
+    }
+    auto *launch = m_launches.value(reader);
+    if (launch && !launch->current(startTime)) {
+        delete m_launches.take(reader);
+        launch = nullptr;
+    }
+    if (!launch) {
+        // With no rules the device scan stops at the first reader. Check
+        // only the specific ancestors of identified application windows.
+        const auto group = processControlGroup(reader);
+        if (group.isEmpty() || group != processControlGroup(helper) || (m_focusRules.isEmpty() && !readsController(reader))) {
+            return false;
+        }
+        launch = new ApplicationLaunch(reader, startTime, group, this);
+        m_launches.insert(reader, launch);
+        connect(launch, &ApplicationLaunch::changed, this, &DeviceWatcher::updateFromReaders, Qt::QueuedConnection);
+    }
+    return launch->matches(helper, id, desktopFile);
+}
+
 void DeviceWatcher::updateFromReaders()
 {
     if (!m_focus || (m_readers.isEmpty() && m_destination == AutomaticDestination::System)) {
@@ -172,7 +210,9 @@ void DeviceWatcher::updateFromReaders()
         }
         return;
     }
-    const auto applications = readerApplications(*windows);
+    const auto applications = readerApplications(*windows, [this](qint64 reader, quint64 start, qint64 helper, const QString &id, const QString &path) {
+        return matchesLaunch(reader, start, helper, id, path);
+    });
     if (!m_focusRules.isEmpty()) {
         setDestination(automaticDestination(m_readers, m_focusRules, applications, *windows, m_focus->showingDesktop()));
     }

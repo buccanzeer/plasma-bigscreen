@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 buccanzeer <github@pirate.nz>
 // SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
+#include "../applicationlaunch.h"
 #include "../devicewatcher.h"
 #include "../processidentity.h"
 #include "../windowfocustracker.h"
@@ -9,9 +10,15 @@
 #include <KService>
 #include <KSycoca>
 
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDBusObjectPath>
+#include <QDBusVariant>
+#include <QDBusVirtualObject>
 #include <QDir>
 #include <QFile>
 #include <QProcess>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -20,6 +27,7 @@
 #include <array>
 #include <memory>
 #include <pty.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <wayland-server-core.h>
 
@@ -94,6 +102,14 @@ public:
                 org_kde_plasma_window_send_state_changed(resource, state(i));
             }
         }
+        wl_display_flush_clients(m_display.get());
+    }
+
+    void setPid(size_t index, uint32_t pid)
+    {
+        auto &window = m_windows.at(index);
+        window.pid = pid;
+        org_kde_plasma_window_send_pid_changed(window.resource, pid);
         wl_display_flush_clients(m_display.get());
     }
 
@@ -210,6 +226,81 @@ private:
     wl_global *m_global = nullptr;
     QSocketNotifier m_notifier{QSocketNotifier::Read};
     int m_active = 2;
+};
+
+// The watcher uses the real session bus on a private dbus-run-session.
+// Export only the systemd methods and properties used for launch attribution.
+class LaunchManager : public QDBusVirtualObject
+{
+public:
+    explicit LaunchManager(const QString &desktopFile)
+        : source(desktopFile)
+    {
+    }
+
+    bool start()
+    {
+        return bus.registerVirtualObject(managerPath, this, QDBusConnection::SubPath) && bus.registerService(u"org.freedesktop.systemd1"_s);
+    }
+
+    ~LaunchManager() override
+    {
+        bus.unregisterService(u"org.freedesktop.systemd1"_s);
+        bus.unregisterObject(managerPath, QDBusConnection::UnregisterTree);
+    }
+
+    QString introspect(const QString &) const override
+    {
+        return {};
+    }
+
+    bool handleMessage(const QDBusMessage &message, const QDBusConnection &connection) override
+    {
+        const auto method = message.member();
+        if (method == u"Subscribe") {
+            return connection.send(message.createReply());
+        }
+        if (method == u"GetUnitByPID") {
+            ++queries;
+            return connection.send(message.createReply(QVariant::fromValue(QDBusObjectPath(unitPath))));
+        }
+        if (method == u"GetAll") {
+            const QVariantMap values{
+                {u"Id"_s, unit},
+                {u"InvocationID"_s, invocation},
+                {u"SourcePath"_s, source},
+                {u"ActiveState"_s, u"active"_s},
+                {u"Transient"_s, true},
+            };
+            return connection.send(message.createReply(values));
+        }
+        if (method == u"Get") {
+            const auto key = message.arguments().value(1).toString();
+            const QVariantMap values{{u"MainPID"_s, mainPid}, {u"ControlGroup"_s, group}, {u"InvocationID"_s, invocation}};
+            const auto value = values.value(key);
+            return connection.send(message.createReply(QVariant::fromValue(QDBusVariant(value))));
+        }
+        return false;
+    }
+
+    void invalidate()
+    {
+        auto signal = QDBusMessage::createSignal(unitPath, u"org.freedesktop.DBus.Properties"_s, u"PropertiesChanged"_s);
+        signal << u"org.freedesktop.systemd1.Unit"_s << QVariantMap{} << QStringList{u"InvocationID"_s};
+        QVERIFY(bus.send(signal));
+    }
+
+    QString source;
+    QString unit = u"app-fixture@1.service"_s;
+    QByteArray invocation = QByteArray(16, 'a');
+    uint mainPid = 0;
+    QString group = processControlGroup(QCoreApplication::applicationPid());
+    int queries = 0;
+
+private:
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    const QString managerPath = u"/org/freedesktop/systemd1"_s;
+    const QString unitPath = u"/org/freedesktop/systemd1/unit/fixture"_s;
 };
 
 class DeviceWatcherTest : public QObject
@@ -551,6 +642,180 @@ private Q_SLOTS:
         QVERIFY(!decision.announce);
     }
 
+    void launchProvenance_data()
+    {
+        QTest::addColumn<bool>("bootstrap");
+        QTest::addColumn<bool>("rule");
+        QTest::addColumn<bool>("scope");
+        QTest::newRow("exec-wrapper") << false << true << false;
+        QTest::newRow("bootstrap") << true << true << false;
+        QTest::newRow("bootstrap-scope") << true << true << true;
+        QTest::newRow("bootstrap-shortlist") << true << false << false;
+    }
+
+    void launchProvenance()
+    {
+        using enum AutomaticDestination;
+        QFETCH(bool, bootstrap);
+        QFETCH(bool, scope);
+        QFETCH(bool, rule);
+        const auto id = u"org.example.Bootstrap"_s;
+        const auto desktopFile = sandbox.filePath(u"applications/org.example.Bootstrap.desktop"_s);
+        const auto scriptPath = sandbox.filePath(u"launcher"_s);
+        QFile script(scriptPath);
+        QVERIFY(script.open(QIODevice::WriteOnly));
+        QVERIFY(script.write("#!/bin/sh\nexec \"$TEST_RUNNER\" --client \"$@\"\n") > 0);
+        script.close();
+        QVERIFY(script.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        QFile desktop(desktopFile);
+        QVERIFY(desktop.open(QIODevice::WriteOnly));
+        QVERIFY(desktop.write("[Desktop Entry]\nType=Application\nName=Wrapper\nExec=\"" + scriptPath.toUtf8() + "\"\n") > 0);
+        desktop.close();
+        QSignalSpy databaseChanges(KSycoca::self(), qOverload<>(&KSycoca::databaseChanged));
+        rebuildDatabase();
+        QTRY_VERIFY(!databaseChanges.isEmpty());
+        QVERIFY(KService::serviceByDesktopName(id));
+
+        LaunchManager manager(desktopFile);
+        if (scope) {
+            manager.unit = u"app-fixture-1.scope"_s;
+        }
+        QVERIFY(manager.start());
+        PseudoTerminal gameTerminal;
+        const auto gamePath = gameTerminal.open();
+        QVERIFY(!gamePath.isEmpty());
+        PseudoTerminal terminal;
+        const auto path = terminal.open();
+        QVERIFY(!path.isEmpty());
+        QTemporaryDir home(sandbox.filePath(u"home.XXXXXX"_s));
+        QVERIFY(home.isValid());
+        const auto restoreHome = qScopeGuard([previous = qgetenv("HOME")] {
+            qputenv("HOME", previous);
+        });
+        qputenv("HOME", home.path().toLocal8Bit());
+        QVERIFY(QDir(home.path()).mkdir(u".org.example.Bootstrap"_s));
+        const auto base = home.filePath(u".org.example.Bootstrap/org.example.Bootstrap"_s);
+        const auto pipe = base + u".pipe"_s;
+        QVERIFY(mkfifo(QFile::encodeName(pipe).constData(), 0600) == 0);
+        QProcess client;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(u"TEST_RUNNER"_s, QCoreApplication::applicationFilePath());
+        environment.insert(u"TEST_CONTROLLER"_s, path);
+        environment.insert(u"TEST_ENDPOINT"_s, pipe);
+        environment.insert(u"TEST_GAME_CONTROLLER"_s, gamePath);
+        client.setProcessEnvironment(environment);
+        client.start(scriptPath, QStringList{});
+        QTRY_VERIFY(client.canReadLine());
+        const auto children = client.readLine().trimmed().split(' ');
+        QCOMPARE(children.size(), 3);
+        const auto helper = children[0].toUInt();
+        const auto game = children[1].toUInt();
+        const auto gameHelper = children[2].toUInt();
+        QVERIFY(helper && game && gameHelper);
+        manager.mainPid = bootstrap ? QCoreApplication::applicationPid() : client.processId();
+        QFile pidFile(base + u".pid"_s);
+        const auto writePid = [&](qint64 pid) {
+            QVERIFY(pidFile.open(QIODevice::WriteOnly));
+            QVERIFY(pidFile.write(QByteArray::number(pid)) > 0);
+            pidFile.close();
+        };
+        if (bootstrap) {
+            writePid(client.processId());
+        }
+        FocusServer server({{
+            {"org.example.Bootstrap", helper},
+            {"org.example.Game", game},
+            {"org.example.Other", uint32_t(QCoreApplication::applicationPid())},
+        }});
+        QVERIFY(server.start());
+        DeviceWatcher watcher;
+        if (rule) {
+            watcher.setFocusRules({id});
+        }
+        QSignalSpy observations(&watcher, &DeviceWatcher::applicationsObserved);
+        watcher.addDevicePath(path);
+        QCOMPARE(watcher.destination(), rule ? Unresolved : Application);
+        QTRY_COMPARE(observations.size(), 1);
+        QCOMPARE(observations.takeFirst().first().toStringList(), QStringList{id});
+        QCOMPARE(watcher.destination(), rule ? System : Application);
+        QCOMPARE(manager.queries, 1);
+
+        if (rule) {
+            server.focus(0);
+            QTRY_COMPARE(watcher.destination(), Application);
+            server.focus(2);
+            QTRY_COMPARE(watcher.destination(), System);
+            server.focus(1);
+            QTRY_COMPARE(watcher.destination(), Application);
+            server.focus(2);
+            QTRY_COMPARE(watcher.destination(), System);
+            QCOMPARE(manager.queries, 1);
+            if (bootstrap) {
+                // A nested game can share the launch and present another
+                // window with the same ID. Its own device still blocks input.
+                auto *tracker = watcher.findChild<WindowFocusTracker *>();
+                QVERIFY(tracker);
+                QSignalSpy windows(tracker, &WindowFocusTracker::changed);
+                server.setPid(1, gameHelper);
+                server.setAppId(1, "org.example.Bootstrap");
+                QTRY_VERIFY(!windows.isEmpty());
+                watcher.addDevicePath(gamePath);
+                QCOMPARE(watcher.destination(), Unresolved);
+                const auto launches = watcher.findChildren<ApplicationLaunch *>();
+                QCOMPARE(launches.size(), 2);
+                QSignalSpy resolved(launches.last(), &ApplicationLaunch::changed);
+                QTRY_COMPARE(resolved.size(), 1);
+                QCOMPARE(manager.queries, 2);
+                watcher.recheck();
+                QCOMPARE(watcher.destination(), Unresolved);
+                watcher.removeDevicePath(gamePath);
+                QCOMPARE(watcher.destination(), System);
+
+                writePid(game);
+                watcher.recheck();
+                QCOMPARE(watcher.destination(), Unresolved);
+                writePid(client.processId());
+                watcher.recheck();
+                QCOMPARE(watcher.destination(), System);
+                QVERIFY(QFile::rename(pipe, pipe + u".old"_s));
+                QVERIFY(mkfifo(QFile::encodeName(pipe).constData(), 0600) == 0);
+                watcher.recheck();
+                QCOMPARE(watcher.destination(), Unresolved);
+            } else {
+                auto *launch = watcher.findChild<ApplicationLaunch *>();
+                QVERIFY(launch);
+                QSignalSpy changes(launch, &ApplicationLaunch::changed);
+                manager.source = scriptPath;
+                manager.invalidate();
+                QTRY_COMPARE(watcher.destination(), Unresolved);
+                QTRY_COMPARE(changes.size(), 2);
+                watcher.recheck();
+                QCOMPARE(watcher.destination(), Unresolved);
+                QCOMPARE(manager.queries, 2);
+                changes.clear();
+                manager.source = desktopFile;
+                manager.invocation = QByteArray(16, 'b');
+                manager.invalidate();
+                QTRY_COMPARE(watcher.destination(), System);
+                changes.clear();
+                QVERIFY(QDBusConnection::sessionBus().unregisterService(u"org.freedesktop.systemd1"_s));
+                QTRY_COMPARE(watcher.destination(), Unresolved);
+                QVERIFY(QDBusConnection::sessionBus().registerService(u"org.freedesktop.systemd1"_s));
+                QTRY_COMPARE(watcher.destination(), System);
+                changes.clear();
+                manager.mainPid = QCoreApplication::applicationPid();
+                manager.invalidate();
+                QTRY_COMPARE(changes.size(), 2);
+                watcher.recheck();
+                QCOMPARE(watcher.destination(), Unresolved);
+            }
+            QVERIFY(observations.isEmpty());
+        }
+        client.closeWriteChannel();
+        QVERIFY(client.waitForFinished());
+        QCOMPARE(client.exitCode(), 0);
+    }
+
     void historyAcrossIncompleteSnapshot_data()
     {
         QTest::addColumn<bool>("useRule");
@@ -805,6 +1070,31 @@ int main(int argc, char **argv)
         }
         input.readAll();
         return 0;
+    }
+    if (arguments.value(1) == u"--client") {
+        QFile terminal(qEnvironmentVariable("TEST_CONTROLLER"));
+        QFile pipe(qEnvironmentVariable("TEST_ENDPOINT"));
+        if (!terminal.open(QIODevice::ReadOnly) || !pipe.open(QIODevice::ReadWrite)) {
+            return 1;
+        }
+        QProcess helper;
+        QProcess game;
+        helper.start(u"cat"_s, QStringList{});
+        game.start(app.applicationFilePath(), {u"--alpha"_s, qEnvironmentVariable("TEST_GAME_CONTROLLER")});
+        if (!helper.waitForStarted() || !game.waitForReadyRead()) {
+            return 1;
+        }
+        const auto gameHelper = game.readLine().trimmed().toUInt();
+        fprintf(stdout, "%lld %lld %u\n", static_cast<long long>(helper.processId()), static_cast<long long>(game.processId()), gameHelper);
+        fflush(stdout);
+        QFile input;
+        if (!input.open(stdin, QIODevice::ReadOnly)) {
+            return 1;
+        }
+        input.readAll();
+        helper.closeWriteChannel();
+        game.closeWriteChannel();
+        return helper.waitForFinished() && game.waitForFinished() ? 0 : 1;
     }
     if (arguments.value(1) == u"--alpha") {
         QFile terminal(arguments.value(2));

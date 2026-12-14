@@ -23,6 +23,7 @@ target_sources(plasma-bigscreen-inputhandler PRIVATE
     xdgremotedesktopsystem.cpp
     sdlcontroller.cpp
     device.cpp
+    applicationlaunch.cpp
     devicewatcher.cpp
     windowfocustracker.cpp
     focussuppressionpolicy.cpp

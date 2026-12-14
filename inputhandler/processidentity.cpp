@@ -8,6 +8,9 @@
 #include <QFileInfo>
 
 #include <algorithm>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 ProcessIdentity processIdentity(qint64 pid)
 {
@@ -36,11 +39,12 @@ quint64 processStartTime(qint64 pid)
     return processIdentity(pid).startTime;
 }
 
-bool processMatchesCommand(qint64 pid,
-                           quint64 startTime,
-                           const QString &executable,
-                           const QStringList &arguments,
-                           const QString &workingDirectory)
+QString processExecutable(qint64 pid)
+{
+    return QFileInfo(QStringLiteral("/proc/%1/exe").arg(pid)).canonicalFilePath();
+}
+
+bool processMatchesArguments(qint64 pid, quint64 startTime, const QStringList &arguments, const QString &workingDirectory)
 {
     // Arguments are opaque without knowing the launcher's syntax. A relative
     // operand may name a different target, even if the current cwd matches
@@ -52,10 +56,6 @@ bool processMatchesCommand(qint64 pid,
     }
 
     const auto directory = QStringLiteral("/proc/%1/").arg(pid);
-    if (QFileInfo(directory + QStringLiteral("exe")).canonicalFilePath() != executable) {
-        return false;
-    }
-
     if (!workingDirectory.isEmpty()) {
         const auto expected = QFileInfo(workingDirectory).canonicalFilePath();
         if (!QDir::isAbsolutePath(workingDirectory) || expected.isEmpty()
@@ -104,4 +104,59 @@ ProcessAncestry processAncestry(qint64 pid, quint64 startTime, qint64 ancestorPi
         identity = parent;
     }
     return Unrelated;
+}
+
+QString processControlGroup(qint64 pid)
+{
+    QFile file(QStringLiteral("/proc/%1/cgroup").arg(pid));
+    if (!file.open(QIODevice::ReadOnly)) {
+        return {};
+    }
+    for (const auto &line : file.readAll().split('\n')) {
+        if (line.startsWith("0::/")) {
+            return QString::fromLocal8Bit(line.sliced(3));
+        }
+    }
+    return {};
+}
+
+// Some bootstrap scripts remain the service's main process. Require the
+// application's live single-instance endpoint as independent evidence for
+// a child reader. A stale PID file or an inherited descriptor alone fails.
+bool holdsApplicationPipe(qint64 pid, const QString &desktopId)
+{
+    if (desktopId.isEmpty() || desktopId.startsWith(QLatin1Char('.')) || desktopId.contains(QLatin1Char('/'))) {
+        return false;
+    }
+    const auto base = QDir::homePath() + QStringLiteral("/.%1/%1").arg(desktopId);
+    const auto pipePath = QFile::encodeName(base + QStringLiteral(".pipe"));
+    struct stat pipeInfo;
+    if (lstat(pipePath.constData(), &pipeInfo) || !S_ISFIFO(pipeInfo.st_mode) || pipeInfo.st_uid != getuid()) {
+        return false;
+    }
+
+    const auto pidPath = QFile::encodeName(base + QStringLiteral(".pid"));
+    const int fd = open(pidPath.constData(), O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) {
+        return false;
+    }
+    struct stat pidInfo;
+    char buffer[32];
+    const bool regular = !fstat(fd, &pidInfo) && S_ISREG(pidInfo.st_mode) && pidInfo.st_uid == getuid();
+    const auto size = regular ? read(fd, buffer, sizeof(buffer)) : -1;
+    close(fd);
+    if (size <= 0 || size == sizeof(buffer) || QByteArrayView(buffer, size).trimmed() != QByteArray::number(pid)) {
+        return false;
+    }
+
+    const QDir descriptors(QStringLiteral("/proc/%1/fd").arg(pid));
+    const auto entries = descriptors.entryList(QDir::Files | QDir::System | QDir::NoDotAndDotDot, QDir::Unsorted);
+    for (const auto &entry : entries) {
+        struct stat info;
+        if (!stat(QFile::encodeName(descriptors.filePath(entry)).constData(), &info)
+            && info.st_dev == pipeInfo.st_dev && info.st_ino == pipeInfo.st_ino) {
+            return true;
+        }
+    }
+    return false;
 }

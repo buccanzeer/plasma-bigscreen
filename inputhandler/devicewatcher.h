@@ -12,6 +12,7 @@
 #include <QString>
 
 class WindowFocusTracker;
+class ApplicationLaunch;
 
 /**
  * Uses inotify to watch input devices for open/close events.
@@ -46,6 +47,7 @@ private:
     bool scanReaders();
     bool readsController(qint64 pid) const;
     void updateFromReaders();
+    bool matchesLaunch(qint64 reader, quint64 startTime, qint64 helper, const QString &id, const QString &desktopFile);
     void setDestination(AutomaticDestination destination);
 
     WindowFocusTracker *m_focus = nullptr;
@@ -53,6 +55,7 @@ private:
     ReaderApplications m_observedReaders;
     bool m_waitingForSnapshot = false;
     ControllerReaders m_readers;
+    QHash<qint64, ApplicationLaunch *> m_launches;
 
     int m_inotifyFd = -1;
     QSocketNotifier *m_notifier = nullptr;
