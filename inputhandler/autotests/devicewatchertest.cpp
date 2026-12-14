@@ -5,6 +5,7 @@
 #include "../processidentity.h"
 #include "window-management-server.h"
 
+#include <KService>
 #include <KSycoca>
 
 #include <QDir>
@@ -320,6 +321,72 @@ private Q_SLOTS:
         QCOMPARE(decisions, (QList<std::pair<bool, bool>>{{true, false}}));
         QVERIFY(!attributed);
         QCOMPARE(showDesktop, AutomaticDestination::Unresolved);
+    }
+
+    void wrapperIdentity_data()
+    {
+        QTest::addColumn<bool>("launchedByWrapper");
+        QTest::newRow("wrapper-target") << true;
+        QTest::newRow("same-name-collision") << false;
+    }
+
+    void wrapperIdentity()
+    {
+        QFETCH(bool, launchedByWrapper);
+        QTemporaryDir layout(sandbox.filePath(u"wrapper-test.XXXXXX"_s));
+        QVERIFY(layout.isValid());
+        const QDir directory(layout.path());
+        QVERIFY(directory.mkdir(u"launcher"_s));
+        QVERIFY(directory.mkdir(u"genuine"_s));
+        QVERIFY(directory.mkdir(u"unrelated"_s));
+
+        const auto executable = QCoreApplication::applicationFilePath();
+        const auto target = layout.filePath(u"genuine/runner"_s);
+        const auto collision = layout.filePath(u"unrelated/runner"_s);
+        QVERIFY(QFile::copy(executable, target));
+        QVERIFY(QFile::copy(executable, collision));
+
+        const auto wrapper = layout.filePath(u"launcher/runner"_s);
+        QFile script(wrapper);
+        QVERIFY(script.open(QIODevice::WriteOnly));
+        QVERIFY(script.write("#!/bin/sh\nexec \"$(dirname \"$0\")/../genuine/runner\" \"$@\"\n") > 0);
+        QVERIFY(script.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner));
+        script.close();
+
+        const auto id = u"org.example.Wrapped"_s;
+        QFile entry(sandbox.filePath(u"applications/"_s + id + u".desktop"_s));
+        QVERIFY(entry.open(QIODevice::WriteOnly));
+        QVERIFY(entry.write("[Desktop Entry]\nType=Application\nName=Wrapped reader\nExec=\"" + wrapper.toUtf8() + "\" %U\n") > 0);
+        entry.close();
+        rebuildDatabase();
+        QTRY_VERIFY(KService::serviceByDesktopName(id));
+
+        PseudoTerminal terminal;
+        const auto path = terminal.open();
+        QVERIFY(!path.isEmpty());
+        QProcess reader;
+        reader.start(launchedByWrapper ? wrapper : collision, {u"--alpha"_s, path});
+        QVERIFY(reader.waitForReadyRead());
+        const auto helper = reader.readLine().trimmed().toUInt();
+        QVERIFY(helper);
+
+        const auto pid = reader.processId();
+        const auto startTime = processStartTime(pid);
+        const auto helperStartTime = processStartTime(helper);
+        QVERIFY(helperStartTime);
+        const QList<WindowFocus> windows{{helper, helperStartTime, id, false, false}};
+        const auto applications = readerApplications(windows);
+        const auto destination = automaticDestination({{pid, startTime}}, {id}, applications, windows, true);
+
+        reader.closeWriteChannel();
+        QVERIFY(reader.waitForFinished());
+        QCOMPARE(applications.value(helper).id, id);
+        QVERIFY(!applications.contains(pid));
+        QCOMPARE(destination, AutomaticDestination::Unresolved);
+        SuppressionPolicy policy;
+        const auto decision = policy.update(destination, {});
+        QVERIFY(decision.suppressed);
+        QVERIFY(!decision.announce);
     }
 
     void historyAcrossIncompleteSnapshot_data()

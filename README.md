@@ -66,7 +66,9 @@ HDMIPort=2 # Default: 0 for automatic detection
 
 Some apps keep the controller open after you switch away. In **Settings → Input → Input suppression**, leave automatic suppression on, choose an application and enable **Ignore this application in the background**. Turn the switch off to remove the exception. An app that still acts on background input may respond at the same time as the desktop.
 
-On Plasma Wayland, navigation resumes only when every detected reader qualifies for an exception. A focused app, a focused game launched by the reader, or uncertain window identity keeps navigation suppressed. Manual suppression and the Home overlay retain their existing precedence. When a helper owns the window, its desktop entry's executable must resolve to the verified reader's executable. Bare commands resolve through the handler's PATH. Different executables with the same filename and conflicting desktop IDs do not establish an exception.
+On Plasma Wayland, navigation resumes only when every detected reader qualifies for an exception. A focused app, a focused game launched by the reader, or uncertain window identity keeps navigation suppressed. Manual suppression and the Home overlay retain their existing precedence. When a helper owns the window, the reader must match the desktop entry's resolved executable and launch arguments as expanded without files or URLs. Bare commands resolve through the handler's PATH. Conflicting desktop IDs leave attribution unresolved.
+
+A launcher that starts a different executable, such as some packaged Steam launchers, can leave a reader unidentified when only its helper owns a window. Bigscreen keeps automatic suppression in that case. An exception can still apply when the reader itself owns a window with a verified desktop ID.
 
 The picker lists apps seen using a controller and apps with saved exceptions. **Show all apps** expands the list. The handler saves observed desktop IDs in `ObservedControllerApplications` and exceptions in `FocusAwareApplications` under `[General]` in `plasma-bigscreen-inputhandlerrc`. Observing an app never enables an exception.
 
