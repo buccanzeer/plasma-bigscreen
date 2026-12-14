@@ -346,53 +346,57 @@ private Q_SLOTS:
         QCOMPARE(showDesktop, AutomaticDestination::Unresolved);
     }
 
-    void relativeLaunchTarget_data()
+    void launchTarget_data()
     {
         QTest::addColumn<bool>("alphaInstalled");
-        QTest::addColumn<bool>("absoluteTarget");
-        QTest::addColumn<bool>("changeDirectory");
-        QTest::newRow("both-relative") << true << false << false;
-        QTest::newRow("only-beta-relative") << false << false << false;
-        QTest::newRow("both-absolute") << true << true << false;
-        QTest::newRow("reader-changed-directory") << true << false << true;
+        QTest::addColumn<QString>("launch");
+        QTest::newRow("both-relative") << true << u"relative"_s;
+        QTest::newRow("only-beta-relative") << false << u"relative"_s;
+        QTest::newRow("both-absolute") << true << u"absolute"_s;
+        QTest::newRow("reader-changed-directory") << true << u"chdir"_s;
+        QTest::newRow("same-directory-different-argument") << false << u"different-argument"_s;
+        QTest::newRow("same-directory-matching-argument") << false << u"matching-argument"_s;
     }
 
-    void relativeLaunchTarget()
+    void launchTarget()
     {
         using enum AutomaticDestination;
         QFETCH(bool, alphaInstalled);
-        QFETCH(bool, absoluteTarget);
-        QFETCH(bool, changeDirectory);
+        QFETCH(QString, launch);
+        const bool verified = launch == u"matching-argument";
+        const bool sameDirectory = verified || launch == u"different-argument";
+        const bool absoluteTarget = sameDirectory || launch == u"absolute";
         QTemporaryDir layout(sandbox.filePath(u"relative-launch.XXXXXX"_s));
         QVERIFY(layout.isValid());
         const auto alphaDir = layout.filePath(u"alpha"_s);
-        const auto betaDir = layout.filePath(u"beta"_s);
+        const auto betaDir = sameDirectory ? alphaDir : layout.filePath(u"beta"_s);
         QVERIFY(QDir().mkpath(alphaDir));
         QVERIFY(QDir().mkpath(betaDir));
         const auto shell = QStandardPaths::findExecutable(u"sh"_s);
         QVERIFY(!shell.isEmpty());
-        const auto target = [&](const QString &directory) {
-            return absoluteTarget ? directory + u"/app.sh"_s : u"app.sh"_s;
-        };
+        const auto alphaScript = sameDirectory ? u"read.sh"_s : u"app.sh"_s;
+        const auto betaScript = sameDirectory ? u"idle.sh"_s : u"app.sh"_s;
+        const auto alphaTarget = absoluteTarget ? alphaDir + u'/' + alphaScript : alphaScript;
+        const auto betaTarget = absoluteTarget ? betaDir + u'/' + betaScript : betaScript;
         const auto writeFile = [](const QString &path, const QByteArray &contents) {
             QFile file(path);
             return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
         };
-        const auto writeLauncher = [&](const QString &id, const QString &directory) {
+        const auto writeLauncher = [&](const QString &id, const QString &directory, const QString &target) {
             return writeFile(sandbox.filePath(u"applications/"_s + id + u".desktop"_s),
                              "[Desktop Entry]\nType=Application\nName=Relative launch fixture\nExec=\"" + shell.toUtf8() + "\" \""
-                                 + target(directory).toUtf8() + "\"\nPath=" + directory.toUtf8() + '\n');
+                                 + target.toUtf8() + "\"\nPath=" + directory.toUtf8() + '\n');
         };
         const auto alphaEntry = sandbox.filePath(u"applications/org.example.RelativeAlpha.desktop"_s);
         const auto beta = u"org.example.RelativeBeta"_s;
         if (alphaInstalled) {
-            QVERIFY(writeLauncher(u"org.example.RelativeAlpha"_s, alphaDir));
+            QVERIFY(writeLauncher(u"org.example.RelativeAlpha"_s, alphaDir, alphaTarget));
         } else {
             QVERIFY(!QFile::exists(alphaEntry) || QFile::remove(alphaEntry));
         }
-        QVERIFY(writeLauncher(beta, betaDir));
-        QVERIFY(writeFile(betaDir + u"/app.sh"_s, "echo ready; read -r stop <&4\n"));
-        QVERIFY(writeFile(alphaDir + u"/app.sh"_s, R"(exec 3<"$TEST_CONTROLLER" 4<&0 || exit 1
+        QVERIFY(writeLauncher(beta, betaDir, verified ? alphaTarget : betaTarget));
+        QVERIFY(writeFile(betaDir + u'/' + betaScript, "echo ready; read -r stop <&4\n"));
+        QVERIFY(writeFile(alphaDir + u'/' + alphaScript, R"(exec 3<"$TEST_CONTROLLER" 4<&0 || exit 1
             if [ "$TEST_CHANGE_DIR" = 1 ]; then
                 cd "$TEST_BETA_DIR" || exit 1
             fi
@@ -416,13 +420,13 @@ private Q_SLOTS:
         auto environment = QProcessEnvironment::systemEnvironment();
         environment.insert(u"TEST_CONTROLLER"_s, path);
         environment.insert(u"TEST_BETA_DIR"_s, betaDir);
-        environment.insert(u"TEST_BETA_TARGET"_s, target(betaDir));
+        environment.insert(u"TEST_BETA_TARGET"_s, betaTarget);
         environment.insert(u"TEST_SHELL"_s, shell);
-        environment.insert(u"TEST_CHANGE_DIR"_s, changeDirectory ? u"1"_s : u"0"_s);
+        environment.insert(u"TEST_CHANGE_DIR"_s, launch == u"chdir" ? u"1"_s : u"0"_s);
         QProcess alpha;
         alpha.setProcessEnvironment(environment);
         alpha.setWorkingDirectory(alphaDir);
-        alpha.start(shell, {target(alphaDir)});
+        alpha.start(shell, {alphaTarget});
         QByteArray launchOutput;
         QTRY_VERIFY_WITH_TIMEOUT(([&] {
             launchOutput += alpha.readAllStandardOutput();
@@ -454,7 +458,8 @@ private Q_SLOTS:
         watcher.addDevicePath(path);
         watcher.addDevicePath(secondPath);
         QTRY_COMPARE(observations.size(), 1);
-        const auto observed = observations.first().first().toStringList();
+        auto observed = observations.first().first().toStringList();
+        observed.sort();
         const auto destination = watcher.destination();
 
         const QList<WindowFocus> windows{{betaPid, processStartTime(betaPid), beta, false, false}};
@@ -466,11 +471,15 @@ private Q_SLOTS:
         QVERIFY(alpha.waitForFinished());
         secondReader.closeWriteChannel();
         QVERIFY(secondReader.waitForFinished());
-        QCOMPARE(destination, Unresolved);
-        QCOMPARE(observed, QStringList{second});
-        QCOMPARE(decisions, (QList<std::pair<bool, bool>>{{true, false}}));
-        QVERIFY(!applications.contains(alphaPid));
-        QCOMPARE(showDesktop, Unresolved);
+        QCOMPARE(destination, verified ? System : Unresolved);
+        QCOMPARE(observed, verified ? (QStringList{beta, second}) : QStringList{second});
+        QList<std::pair<bool, bool>> expectedDecisions{{true, false}};
+        if (verified) {
+            expectedDecisions.append({false, false});
+        }
+        QCOMPARE(decisions, expectedDecisions);
+        QCOMPARE(applications.value(alphaPid).id, verified ? beta : QString{});
+        QCOMPARE(showDesktop, verified ? System : Unresolved);
     }
 
     void wrapperIdentity_data()
