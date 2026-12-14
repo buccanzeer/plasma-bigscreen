@@ -13,6 +13,7 @@
 #include <QTest>
 
 #include <algorithm>
+#include <cstdio>
 
 using namespace Qt::StringLiterals;
 
@@ -264,12 +265,20 @@ private Q_SLOTS:
             entry.write("[Desktop Entry]\nType=Application\nName=Test launcher\nExec=\"" + program.toUtf8() + "\" %U\n");
         }
 
-        QProcess helper;
-        helper.start(u"cat"_s, QStringList{});
-        QVERIFY(helper.waitForStarted());
-        const auto pid = QCoreApplication::applicationPid();
-        const auto child = helper.processId();
+        QProcess reader;
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(u"BIGSCREEN_TEST_IDENTITY_READER"_s, u"1"_s);
+        reader.setProcessEnvironment(environment);
+        reader.start(executable, QStringList{});
+        QTRY_VERIFY(reader.canReadLine());
+        const auto helpers = reader.readLine().trimmed().split(' ');
+        QCOMPARE(helpers.size(), 2);
+        const auto child = helpers[0].toLongLong();
+        const auto otherChild = helpers[1].toLongLong();
+        QVERIFY(child > 0 && otherChild > 0);
+        const auto pid = reader.processId();
         const auto start = processStartTime(pid);
+        QVERIFY(start);
         for (const auto &[id, program] : entries) {
             const QList<WindowFocus> windows{{child, processStartTime(child), id, false, false}};
             const auto applications = readerApplications(windows);
@@ -282,15 +291,10 @@ private Q_SLOTS:
             QCOMPARE(policy.update(destination, {}).suppressed, !verified);
         }
 
-        QProcess otherHelper;
-        otherHelper.start(u"cat"_s, QStringList{});
-        QVERIFY(otherHelper.waitForStarted());
         QList<WindowFocus> windows{{child, processStartTime(child), u"Exact"_s, false, false}};
-        windows.append({otherHelper.processId(), processStartTime(otherHelper.processId()), u"Alias"_s, false, false});
+        windows.append({otherChild, processStartTime(otherChild), u"Alias"_s, false, false});
         QVERIFY(readerApplications(windows).value(pid).id.isEmpty());
         windows.removeLast();
-        otherHelper.closeWriteChannel();
-        QVERIFY(otherHelper.waitForFinished());
 
         windows.append({pid, processStartTime(pid), {}, false, false});
         QVERIFY(readerApplications(windows).value(pid).id.isEmpty());
@@ -299,10 +303,36 @@ private Q_SLOTS:
         windows.removeLast();
         ++windows.first().startTime;
         QVERIFY(readerApplications(windows).isEmpty());
-        helper.closeWriteChannel();
-        QVERIFY(helper.waitForFinished());
+        reader.closeWriteChannel();
+        QVERIFY(reader.waitForFinished());
+        QCOMPARE(reader.exitCode(), 0);
     }
 };
 
-QTEST_GUILESS_MAIN(FocusedSuppressionTest)
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    if (qEnvironmentVariableIsSet("BIGSCREEN_TEST_IDENTITY_READER")) {
+        QProcess first;
+        QProcess second;
+        first.start(u"cat"_s, QStringList{});
+        second.start(u"cat"_s, QStringList{});
+        if (!first.waitForStarted() || !second.waitForStarted()) {
+            return 1;
+        }
+        std::fprintf(stdout, "%lld %lld\n", static_cast<long long>(first.processId()), static_cast<long long>(second.processId()));
+        std::fflush(stdout);
+
+        QFile input;
+        if (!input.open(stdin, QIODevice::ReadOnly)) {
+            return 1;
+        }
+        input.readAll();
+        first.closeWriteChannel();
+        second.closeWriteChannel();
+        return first.waitForFinished() && second.waitForFinished() ? 0 : 1;
+    }
+    FocusedSuppressionTest test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "focusedsuppressiontest.moc"
