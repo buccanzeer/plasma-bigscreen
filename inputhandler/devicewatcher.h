@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "focussuppressionpolicy.h"
+
 #include <QHash>
 #include <QObject>
 #include <QSet>
@@ -26,16 +28,16 @@ public:
     void addDevicePath(const QString &devicePath);
     void removeDevicePath(const QString &devicePath);
 
-    bool hasOtherProcesses() const
+    AutomaticDestination destination() const
     {
-        return m_othersUsingDevice;
+        return m_destination;
     }
 
     void recheck();
     void setFocusRules(const QStringList &applicationIds);
 
 Q_SIGNALS:
-    void otherProcessesChanged(bool othersUsingDevice, bool focusChange);
+    void destinationChanged(AutomaticDestination destination);
     void applicationsObserved(const QStringList &applications);
 
 private:
@@ -43,18 +45,18 @@ private:
     void checkDeviceAccess();
     bool scanReaders();
     bool readsController(qint64 pid) const;
-    void updateFromReaders(bool focusChange);
-    void setOtherProcesses(bool found, bool focusChange = false);
+    void updateFromReaders();
+    void setDestination(AutomaticDestination destination);
 
     WindowFocusTracker *m_focus = nullptr;
     QSet<QString> m_focusRules;
-    QHash<qint64, quint64> m_readers;
+    ControllerReaders m_readers;
 
     int m_inotifyFd = -1;
     QSocketNotifier *m_notifier = nullptr;
     QHash<int, QString> m_watchDescriptors; // wd -> device path
     QSet<QString> m_devicePaths;
-    bool m_othersUsingDevice = false;
+    AutomaticDestination m_destination = AutomaticDestination::System;
     qint64 m_myPid;
 
     static const QSet<QString> s_ignoredProcesses;

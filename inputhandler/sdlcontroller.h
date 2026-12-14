@@ -6,7 +6,6 @@
 
 #pragma once
 
-#include <QDeadlineTimer>
 #include <QMap>
 #include <QObject>
 #include <QSet>
@@ -16,6 +15,8 @@
 #include "devicewatcher.h"
 
 #include <SDL3/SDL.h>
+
+#include <optional>
 
 class SdlController;
 
@@ -113,7 +114,7 @@ public:
 Q_SIGNALS:
     void controllerAdded(const QString &name);
     void controllerRemoved(const QString &name);
-    void isSuppressInputChanged(bool suppressed, bool automatic); // automatic excludes manual and overlay transitions
+    void isSuppressInputChanged(bool suppressed, bool automatic); // automatic requests an automatic takeover message
     void autoSuppressInputChanged(bool enabled);
 
 private Q_SLOTS:
@@ -124,16 +125,15 @@ private:
     void removeDevice(SDL_JoystickID instanceId);
     void releasePressedInput();
     void updateFocusRules();
-    void updateAutomaticSuppression();
     // Resolve the layers - ignore-suppression, manual, automatic - and apply the result.
-    void applySuppressionState(bool automatic);
+    void applySuppressionState(bool manualChanged = false);
 
     QMap<SDL_JoystickID, SdlDevice *> m_devices;
     QTimer *m_pollTimer = nullptr;
     bool m_suppressInput = false;
     bool m_autoSuppressInput = true;
     bool m_manualSuppressInput = false; // Manually set via D-Bus
-    QDeadlineTimer m_overlayRestore;
+    std::optional<AutomaticDestination> m_lastConfirmedDestination;
     bool m_ignoreSuppression = false; // Scoped request to ignore suppression, outranks manual and automatic
     SDL_JoystickID m_lastActiveInstanceId = -1;
     DeviceWatcher *m_deviceWatcher = nullptr;

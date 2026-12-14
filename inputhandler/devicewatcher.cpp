@@ -69,7 +69,7 @@ void DeviceWatcher::addDevicePath(const QString &devicePath)
         m_focus = new WindowFocusTracker(this);
         connect(m_focus, &WindowFocusTracker::changed, this, [this](bool applicationsChanged) {
             if (applicationsChanged || !m_focusRules.isEmpty()) {
-                updateFromReaders(true);
+                updateFromReaders();
             }
         });
     }
@@ -124,9 +124,9 @@ void DeviceWatcher::checkDeviceAccess()
     m_readers.clear();
     const bool othersFound = !m_devicePaths.isEmpty() && scanReaders();
     if (!othersFound || m_focusRules.isEmpty()) {
-        setOtherProcesses(othersFound);
+        setDestination(othersFound ? AutomaticDestination::Application : AutomaticDestination::System);
     }
-    updateFromReaders(false);
+    updateFromReaders();
 }
 
 void DeviceWatcher::setFocusRules(const QStringList &applicationIds)
@@ -139,16 +139,16 @@ void DeviceWatcher::setFocusRules(const QStringList &applicationIds)
     checkDeviceAccess();
 }
 
-void DeviceWatcher::updateFromReaders(bool focusChange)
+void DeviceWatcher::updateFromReaders()
 {
-    if (!m_focus || (m_readers.isEmpty() && !m_othersUsingDevice)) {
+    if (!m_focus || (m_readers.isEmpty() && m_destination == AutomaticDestination::System)) {
         return;
     }
 
     const auto windows = m_focus->snapshot();
     const auto applications = readerApplications(windows);
     if (!m_focusRules.isEmpty()) {
-        setOtherProcesses(shouldSuppressInput(m_readers, m_focusRules, applications, windows, m_focus->showingDesktop()), focusChange);
+        setDestination(automaticDestination(m_readers, m_focusRules, applications, windows, m_focus->showingDesktop()));
     }
 
     QStringList observed;
@@ -169,11 +169,11 @@ void DeviceWatcher::updateFromReaders(bool focusChange)
     }
 }
 
-void DeviceWatcher::setOtherProcesses(bool othersFound, bool focusChange)
+void DeviceWatcher::setDestination(AutomaticDestination destination)
 {
-    if (othersFound != m_othersUsingDevice) {
-        m_othersUsingDevice = othersFound;
-        Q_EMIT otherProcessesChanged(othersFound, focusChange);
+    if (destination != m_destination) {
+        m_destination = destination;
+        Q_EMIT destinationChanged(destination);
     }
 }
 

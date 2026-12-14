@@ -32,30 +32,33 @@ private Q_SLOTS:
             {parent, parentStart, u"org.example.Other"_s, true, false},
         };
 
-        QVERIFY(!shouldSuppressInput({}, {}, {}, {}, false));
-        QVERIFY(shouldSuppressInput(readers, {}, applications, windows, false));
-        QVERIFY(!shouldSuppressInput(readers, {id}, applications, windows, false));
-        QVERIFY(shouldSuppressInput(readers, {id}, {}, {}, true));
-        QVERIFY(shouldSuppressInput(readers, {id}, applications, {}, true));
-        QVERIFY(shouldSuppressInput({{pid, identity.startTime + 1}}, {id}, applications, windows, false));
-        QVERIFY(shouldSuppressInput({{pid, 0}}, {id}, applications, windows, false));
+        QCOMPARE(automaticDestination({}, {}, {}, {}, false), AutomaticDestination::System);
+        QCOMPARE(automaticDestination(readers, {}, applications, windows, false), AutomaticDestination::Application);
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, false), AutomaticDestination::System);
+        QCOMPARE(automaticDestination(readers, {id}, {}, {}, true), AutomaticDestination::Unresolved);
+        QCOMPARE(automaticDestination(readers, {id}, applications, {}, true), AutomaticDestination::Unresolved);
+        QCOMPARE(automaticDestination({{pid, identity.startTime + 1}}, {id}, applications, windows, false), AutomaticDestination::Unresolved);
+        QCOMPARE(automaticDestination({{pid, 0}}, {id}, applications, windows, false), AutomaticDestination::Unresolved);
 
         windows[0].activeTransient = true;
-        QVERIFY(shouldSuppressInput(readers, {id}, applications, windows, false));
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, false), AutomaticDestination::Application);
         windows[0].activeTransient = false;
         windows[0].active = true;
-        QVERIFY(shouldSuppressInput(readers, {id}, applications, windows, false));
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, false), AutomaticDestination::Unresolved);
         windows[1].active = false;
-        QVERIFY(shouldSuppressInput(readers, {id}, applications, windows, true));
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, true), AutomaticDestination::Application);
         windows[0].active = false;
-        QVERIFY(shouldSuppressInput(readers, {id}, applications, windows, false));
-        QVERIFY(!shouldSuppressInput(readers, {id}, applications, windows, true));
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, false), AutomaticDestination::Unresolved);
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, true), AutomaticDestination::System);
 
         windows[1].active = true;
         windows[1].applicationId = id;
-        QVERIFY(shouldSuppressInput(readers, {id}, applications, windows, false));
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, false), AutomaticDestination::Application);
+        windows[0].active = true;
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, false), AutomaticDestination::Unresolved);
+        windows[0].active = false;
         windows[1].applicationId.clear();
-        QVERIFY(shouldSuppressInput(readers, {id}, applications, windows, false));
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, false), AutomaticDestination::Unresolved);
     }
 
     void focusedGameAndMultipleReaders()
@@ -77,12 +80,18 @@ private Q_SLOTS:
             {child, childStart, gameId, false, false},
         };
 
-        QVERIFY(shouldSuppressInput(readers, {id}, applications, windows, true));
-        QVERIFY(!shouldSuppressInput(readers, {id, gameId}, applications, windows, true));
+        QCOMPARE(automaticDestination(readers, {id}, applications, windows, true), AutomaticDestination::Application);
+        QCOMPARE(automaticDestination(readers, {id, gameId}, applications, windows, true), AutomaticDestination::System);
+
+        // Another reader's missing identity cannot hide a decisive takeover.
+        auto partialApplications = applications;
+        partialApplications.remove(pid);
+        QCOMPARE(automaticDestination(readers, {id}, partialApplications, windows, false), AutomaticDestination::Application);
+        QCOMPARE(automaticDestination(readers, {id, gameId}, partialApplications, windows, true), AutomaticDestination::Unresolved);
 
         // The launcher can own the controller even when the game has no descriptor.
         windows[1].active = true;
-        QVERIFY(shouldSuppressInput({{pid, start}}, {id}, applications, windows, false));
+        QCOMPARE(automaticDestination({{pid, start}}, {id}, applications, windows, false), AutomaticDestination::Application);
         game.closeWriteChannel();
         QVERIFY(game.waitForFinished());
     }

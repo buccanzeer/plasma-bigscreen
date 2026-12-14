@@ -32,8 +32,14 @@ using ReaderApplications = QHash<qint64, ReaderApplication>;
 using ControllerReaders = QHash<qint64, quint64>; // PID to /proc start time
 
 ReaderApplications readerApplications(const QList<WindowFocus> &windows);
-bool shouldSuppressInput(const ControllerReaders &readers,
-                         const QSet<QString> &rules,
-                         const ReaderApplications &applications,
-                         const QList<WindowFocus> &windows,
-                         bool showingDesktop);
+enum class AutomaticDestination {
+    System,
+    Application,
+    Unresolved, // Keep SDL translation suppressed until focus and identity are known.
+};
+
+AutomaticDestination automaticDestination(const ControllerReaders &readers,
+                                          const QSet<QString> &rules,
+                                          const ReaderApplications &applications,
+                                          const QList<WindowFocus> &windows,
+                                          bool showingDesktop);

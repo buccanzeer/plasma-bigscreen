@@ -38,49 +38,58 @@ quint64 processStartTime(qint64 pid)
     return processIdentity(pid).startTime;
 }
 
-static bool isApplicationInBackground(const QString &applicationId, const QList<WindowFocus> &windows, bool showingDesktop)
+static AutomaticDestination applicationFocus(const QString &applicationId, const QList<WindowFocus> &windows, bool showingDesktop)
 {
-    if (applicationId.isEmpty()) {
-        return false;
+    using enum AutomaticDestination;
+    const auto activeWindows = std::ranges::count(windows, true, &WindowFocus::active);
+    if (activeWindows != 1 && !(activeWindows == 0 && showingDesktop)) {
+        return Unresolved;
     }
 
-    // An active window from the same application (possibly a different process)
-    // or an ambiguous focus transition must leave ordinary detection in place.
     bool hasWindow = false;
-    int activeWindows = 0;
+    bool foreground = false;
     for (const auto &window : windows) {
-        if ((window.active || window.activeTransient) && (!window.startTime || window.applicationId.isEmpty() || window.applicationId == applicationId)) {
-            return false;
+        if (window.active || window.activeTransient) {
+            if (!window.startTime || window.applicationId.isEmpty()) {
+                return Unresolved;
+            }
+            if (window.applicationId == applicationId) {
+                if (processStartTime(window.pid) != window.startTime) {
+                    return Unresolved;
+                }
+                foreground = true;
+            }
         }
         hasWindow |= window.applicationId == applicationId;
-        activeWindows += window.active;
     }
-    // Show Desktop can leave no active application window while KWin still
-    // has a definite foreground destination for local navigation.
-    return hasWindow && (activeWindows == 1 || (activeWindows == 0 && showingDesktop));
+    if (foreground) {
+        return Application;
+    }
+    return hasWindow ? System : Unresolved;
 }
 
 // A selected application may provide a controller to one of its children,
 // such as a game. Keep suppression if a focused child's ancestry reaches
 // the reader or cannot be resolved reliably.
-static bool focusMayBelongToReader(const WindowFocus &window, qint64 readerPid, quint64 readerStartTime)
+static AutomaticDestination descendantFocus(const WindowFocus &window, qint64 readerPid, quint64 readerStartTime)
 {
+    using enum AutomaticDestination;
     auto identity = processIdentity(window.pid);
     if (!identity.startTime || identity.startTime != window.startTime) {
-        return true;
+        return Unresolved;
     }
 
     while (identity.parentPid > 1 && identity.startTime >= readerStartTime) {
-        if (identity.parentPid == readerPid) {
-            return true;
-        }
         const auto parent = processIdentity(identity.parentPid);
         if (!parent.startTime || parent.startTime > identity.startTime) {
-            return true;
+            return Unresolved;
+        }
+        if (identity.parentPid == readerPid) {
+            return parent.startTime == readerStartTime ? Application : Unresolved;
         }
         identity = parent;
     }
-    return false;
+    return System;
 }
 
 ReaderApplications readerApplications(const QList<WindowFocus> &windows)
@@ -147,27 +156,50 @@ ReaderApplications readerApplications(const QList<WindowFocus> &windows)
     return candidates;
 }
 
-bool shouldSuppressInput(const ControllerReaders &readers,
-                         const QSet<QString> &rules,
-                         const ReaderApplications &applications,
-                         const QList<WindowFocus> &windows,
-                         bool showingDesktop)
+AutomaticDestination automaticDestination(const ControllerReaders &readers,
+                                          const QSet<QString> &rules,
+                                          const ReaderApplications &applications,
+                                          const QList<WindowFocus> &windows,
+                                          bool showingDesktop)
 {
-    // Suppression is global. Every reader must independently qualify for an exception.
+    using enum AutomaticDestination;
+    if (rules.isEmpty()) {
+        return readers.isEmpty() ? System : Application;
+    }
+
+    // Suppression is global. A confirmed application takes precedence over uncertainty.
+    auto destination = System;
     for (auto it = readers.cbegin(); it != readers.cend(); ++it) {
         const auto pid = it.key();
         const auto startTime = it.value();
         const auto application = applications.value(pid);
-        if (!startTime || processStartTime(pid) != startTime || application.startTime != startTime || !rules.contains(application.id)
-            || !isApplicationInBackground(application.id, windows, showingDesktop)) {
-            return true;
+        if (!startTime || processStartTime(pid) != startTime || application.startTime != startTime || application.id.isEmpty()) {
+            destination = Unresolved;
+            continue;
+        }
+        if (!rules.contains(application.id)) {
+            return Application;
         }
 
-        if (std::ranges::any_of(windows, [&](const auto &window) {
-                return (window.active || window.activeTransient) && focusMayBelongToReader(window, pid, startTime);
-            })) {
-            return true;
+        const auto focus = applicationFocus(application.id, windows, showingDesktop);
+        if (focus == Application) {
+            return Application;
+        }
+        if (focus == Unresolved) {
+            destination = Unresolved;
+            continue;
+        }
+        for (const auto &window : windows) {
+            if (window.active || window.activeTransient) {
+                const auto descendant = descendantFocus(window, pid, startTime);
+                if (descendant == Application) {
+                    return Application;
+                }
+                if (descendant == Unresolved) {
+                    destination = Unresolved;
+                }
+            }
         }
     }
-    return false;
+    return destination;
 }

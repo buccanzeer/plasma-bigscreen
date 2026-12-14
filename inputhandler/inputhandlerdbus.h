@@ -104,6 +104,7 @@ Q_SIGNALS:
     Q_SCRIPTABLE void sdlControllerRemoved(const QString &name);
     Q_SCRIPTABLE void cecControllerAdded(const QString &name);
     Q_SCRIPTABLE void cecControllerRemoved(const QString &name);
+    // automatic requests an OSD, including when the effective state is already current.
     Q_SCRIPTABLE void inputSuppressedChanged(bool suppressed, bool automatic);
     Q_SCRIPTABLE void autoSuppressInputChanged(bool enabled);
     Q_SCRIPTABLE void observedControllerApplicationsChanged();
