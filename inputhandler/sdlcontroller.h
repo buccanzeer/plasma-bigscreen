@@ -13,10 +13,9 @@
 
 #include "device.h"
 #include "devicewatcher.h"
+#include "focussuppressionpolicy.h"
 
 #include <SDL3/SDL.h>
-
-#include <optional>
 
 class SdlController;
 
@@ -102,11 +101,11 @@ public:
     void setAutoSuppressInput(bool enabled);
     bool autoSuppressInput() const
     {
-        return m_autoSuppressInput;
+        return m_controls.automatic;
     }
     bool isManualSuppressInput() const
     {
-        return m_manualSuppressInput;
+        return m_controls.manual;
     }
 
     bool sendRumble(uint16_t lowFreq, uint16_t highFreq, uint32_t durationMs);
@@ -131,10 +130,8 @@ private:
     QMap<SDL_JoystickID, SdlDevice *> m_devices;
     QTimer *m_pollTimer = nullptr;
     bool m_suppressInput = false;
-    bool m_autoSuppressInput = true;
-    bool m_manualSuppressInput = false; // Manually set via D-Bus
-    std::optional<AutomaticDestination> m_lastConfirmedDestination;
-    bool m_ignoreSuppression = false; // Scoped request to ignore suppression, outranks manual and automatic
+    SuppressionControls m_controls;
+    SuppressionPolicy m_suppressionPolicy;
     SDL_JoystickID m_lastActiveInstanceId = -1;
     DeviceWatcher *m_deviceWatcher = nullptr;
 

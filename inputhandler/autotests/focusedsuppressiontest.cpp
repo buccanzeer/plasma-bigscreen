@@ -16,6 +16,13 @@ class FocusedSuppressionTest : public QObject
 {
     Q_OBJECT
 
+    struct Step {
+        AutomaticDestination destination;
+        SuppressionControls controls;
+        bool suppressed;
+        bool announce;
+    };
+
 private Q_SLOTS:
     void backgroundRules()
     {
@@ -59,6 +66,107 @@ private Q_SLOTS:
         windows[0].active = false;
         windows[1].applicationId.clear();
         QCOMPARE(automaticDestination(readers, {id}, applications, windows, false), AutomaticDestination::Unresolved);
+    }
+
+    void transientIdentity()
+    {
+        using enum AutomaticDestination;
+        const auto pid = QCoreApplication::applicationPid();
+        const auto identity = processIdentity(pid);
+        const auto id = u"org.example.Player"_s;
+        const ControllerReaders readers{{pid, identity.startTime}};
+        const ReaderApplications applications{{pid, {id, identity.startTime}}};
+        const WindowFocus reader{pid, identity.startTime, id, true, false};
+        const WindowFocus parent{identity.parentPid, processStartTime(identity.parentPid), {}, false, true};
+        QVERIFY(reader.startTime && parent.startTime);
+
+        QCOMPARE(automaticDestination(readers, {id}, applications, {reader, parent}, false), Application);
+        QCOMPARE(automaticDestination(readers, {id}, applications, {parent, reader}, false), Application);
+
+        // An unknown transient alone cannot prove that the reader is in the background.
+        auto background = reader;
+        background.active = false;
+        auto other = parent;
+        other.active = true;
+        other.activeTransient = false;
+        other.applicationId = u"org.example.Other"_s;
+        QCOMPARE(automaticDestination(readers, {id}, applications, {background, other, parent}, false), Unresolved);
+        QCOMPARE(automaticDestination(readers, {id}, applications, {reader, other, parent}, false), Unresolved);
+    }
+
+    void takeovers_data()
+    {
+        using enum AutomaticDestination;
+        QTest::addColumn<QList<Step>>("steps");
+        const SuppressionControls home{.home = true};
+        const SuppressionControls manual{.manual = true};
+        const SuppressionControls disabled{.automatic = false};
+
+        QTest::newRow("repeated gaps") << QList<Step>{
+            {System, {}, false, false},
+            {Application, home, false, false},
+            {Unresolved, {}, true, false},
+            {System, {}, false, false},
+            {Unresolved, {}, true, false},
+            {System, {}, false, false},
+        };
+        QTest::newRow("restore application") << QList<Step>{
+            {Application, {}, true, false},
+            {System, home, false, false},
+            {Unresolved, home, false, false},
+            {Unresolved, {}, true, false},
+            {Application, {}, true, false},
+        };
+        QTest::newRow("same value confirmations") << QList<Step>{
+            {System, {}, false, false},
+            {Unresolved, {}, true, false},
+            {Application, {}, true, true},
+            {Application, {}, true, false},
+            {System, home, false, false},
+            {System, {}, false, true},
+            {System, {}, false, false},
+            {Application, {}, true, true},
+            {System, {}, false, true},
+        };
+        QTest::newRow("manual during Home") << QList<Step>{
+            {System, {}, false, false},
+            {System, {.manual = true, .home = true}, false, false},
+            {System, manual, true, false},
+            {Unresolved, {}, true, false},
+            {Application, {}, true, false},
+            {System, {}, false, true},
+        };
+        QTest::newRow("automatic disabled during Home") << QList<Step>{
+            {Application, {}, true, false},
+            {System, {.automatic = false, .home = true}, false, false},
+            {System, home, false, false},
+            {System, {}, false, false},
+            {Application, disabled, false, false},
+            {Application, {}, true, false},
+        };
+    }
+
+    void takeovers()
+    {
+        QFETCH(QList<Step>, steps);
+        SuppressionPolicy policy;
+        for (const auto &step : steps) {
+            const auto decision = policy.update(step.destination, step.controls);
+            QCOMPARE(decision.suppressed, step.suppressed);
+            QCOMPARE(decision.announce, step.announce);
+        }
+    }
+
+    void refreshRules()
+    {
+        using enum AutomaticDestination;
+        SuppressionPolicy policy;
+        QVERIFY(!policy.update(System, {}).announce);
+        policy.resetHistory();
+        QVERIFY(!policy.update(Unresolved, {}).announce);
+        QVERIFY(!policy.update(Application, {}).announce);
+        QVERIFY(!policy.update(Application, {}).announce);
+        QVERIFY(policy.update(System, {}).announce);
     }
 
     void focusedGameAndMultipleReaders()

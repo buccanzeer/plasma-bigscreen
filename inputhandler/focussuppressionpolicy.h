@@ -7,6 +7,8 @@
 #include <QSet>
 #include <QString>
 
+#include <optional>
+
 struct WindowFocus {
     qint64 pid;
     quint64 startTime;
@@ -43,3 +45,24 @@ AutomaticDestination automaticDestination(const ControllerReaders &readers,
                                           const ReaderApplications &applications,
                                           const QList<WindowFocus> &windows,
                                           bool showingDesktop);
+
+struct SuppressionControls {
+    bool automatic = true;
+    bool manual = false;
+    bool home = false;
+};
+
+class SuppressionPolicy
+{
+public:
+    struct Decision {
+        bool suppressed;
+        bool announce;
+    };
+
+    Decision update(AutomaticDestination destination, SuppressionControls controls);
+    void resetHistory();
+
+private:
+    std::optional<AutomaticDestination> m_lastConfirmed;
+};

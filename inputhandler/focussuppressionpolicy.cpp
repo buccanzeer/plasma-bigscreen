@@ -47,25 +47,26 @@ static AutomaticDestination applicationFocus(const QString &applicationId, const
     }
 
     bool hasWindow = false;
-    bool foreground = false;
+    bool incomplete = false;
     for (const auto &window : windows) {
-        if (window.active || window.activeTransient) {
-            if (!window.startTime || window.applicationId.isEmpty()) {
-                return Unresolved;
-            }
-            if (window.applicationId == applicationId) {
-                if (processStartTime(window.pid) != window.startTime) {
-                    return Unresolved;
-                }
-                foreground = true;
-            }
-        }
         hasWindow |= window.applicationId == applicationId;
+        if (!window.active && !window.activeTransient) {
+            continue;
+        }
+        if (!window.startTime || window.applicationId.isEmpty()) {
+            incomplete = true;
+            continue;
+        }
+        if (window.applicationId == applicationId) {
+            if (processStartTime(window.pid) == window.startTime) {
+                // A verified foreground match is decisive even if another
+                // member of the transient chain could not be identified.
+                return Application;
+            }
+            incomplete = true;
+        }
     }
-    if (foreground) {
-        return Application;
-    }
-    return hasWindow ? System : Unresolved;
+    return hasWindow && !incomplete ? System : Unresolved;
 }
 
 // A selected application may provide a controller to one of its children,
@@ -202,4 +203,28 @@ AutomaticDestination automaticDestination(const ControllerReaders &readers,
         }
     }
     return destination;
+}
+
+SuppressionPolicy::Decision SuppressionPolicy::update(AutomaticDestination destination, SuppressionControls controls)
+{
+    using enum AutomaticDestination;
+    if (controls.manual || !controls.automatic) {
+        resetHistory();
+        return {controls.manual && !controls.home, false};
+    }
+
+    // Home temporarily owns input. Uncertain focus keeps translation suppressed.
+    // Neither changes the last confirmed automatic destination.
+    if (controls.home || destination == Unresolved) {
+        return {!controls.home, false};
+    }
+
+    const bool announce = m_lastConfirmed && *m_lastConfirmed != destination;
+    m_lastConfirmed = destination;
+    return {destination == Application, announce};
+}
+
+void SuppressionPolicy::resetHistory()
+{
+    m_lastConfirmed.reset();
 }
