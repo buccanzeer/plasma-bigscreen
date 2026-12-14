@@ -103,13 +103,14 @@ ReaderApplications readerApplications(const QList<WindowFocus> &windows)
         if (command.isEmpty() || QFileInfo(command.takeFirst()).canonicalFilePath() != executable) {
             continue;
         }
+        const auto workingDirectory = service->workingDirectory();
         auto child = identity;
         while (child.parentPid > 1) {
             const auto parent = processIdentity(child.parentPid);
             if (!parent.startTime || parent.startTime > child.startTime) {
                 break;
             }
-            if (processMatchesCommand(child.parentPid, parent.startTime, executable, command)) {
+            if (processMatchesCommand(child.parentPid, parent.startTime, executable, command, workingDirectory)) {
                 // Never override missing or conflicting identity on the reader's own window.
                 const auto ownWindow = direct.constFind(child.parentPid);
                 if (ownWindow == direct.cend()) {

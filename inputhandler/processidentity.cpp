@@ -3,8 +3,11 @@
 
 #include "processidentity.h"
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+
+#include <algorithm>
 
 ProcessIdentity processIdentity(qint64 pid)
 {
@@ -33,11 +36,32 @@ quint64 processStartTime(qint64 pid)
     return processIdentity(pid).startTime;
 }
 
-bool processMatchesCommand(qint64 pid, quint64 startTime, const QString &executable, const QStringList &arguments)
+bool processMatchesCommand(qint64 pid,
+                           quint64 startTime,
+                           const QString &executable,
+                           const QStringList &arguments,
+                           const QString &workingDirectory)
 {
+    // Arguments are opaque without knowing the launcher's syntax. A relative
+    // operand may name a different target, even if the current cwd matches
+    // Path=, because the process can change directories after launch.
+    if (!startTime || !std::ranges::all_of(arguments, [](const QString &argument) {
+            return argument.startsWith(QLatin1Char('/'));
+        })) {
+        return false;
+    }
+
     const auto directory = QStringLiteral("/proc/%1/").arg(pid);
     if (QFileInfo(directory + QStringLiteral("exe")).canonicalFilePath() != executable) {
         return false;
+    }
+
+    if (!workingDirectory.isEmpty()) {
+        const auto expected = QFileInfo(workingDirectory).canonicalFilePath();
+        if (!QDir::isAbsolutePath(workingDirectory) || expected.isEmpty()
+            || QFileInfo(directory + QStringLiteral("cwd")).canonicalFilePath() != expected) {
+            return false;
+        }
     }
 
     QFile cmdline(directory + QStringLiteral("cmdline"));

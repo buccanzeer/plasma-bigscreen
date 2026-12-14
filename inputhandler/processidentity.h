@@ -13,7 +13,11 @@ struct ProcessIdentity {
 ProcessIdentity processIdentity(qint64 pid);
 quint64 processStartTime(qint64 pid);
 
-bool processMatchesCommand(qint64 pid, quint64 startTime, const QString &executable, const QStringList &arguments);
+bool processMatchesCommand(qint64 pid,
+                           quint64 startTime,
+                           const QString &executable,
+                           const QStringList &arguments,
+                           const QString &workingDirectory);
 
 enum class ProcessAncestry {
     Unrelated,
