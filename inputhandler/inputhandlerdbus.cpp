@@ -136,6 +136,26 @@ QStringList InputHandlerDBus::observedControllerApplications() const
     return InputHandlerSettings::self()->observedControllerApplications();
 }
 
+bool InputHandlerDBus::clearControllerApplicationHistory()
+{
+    auto *settings = InputHandlerSettings::self();
+    const auto previous = settings->observedControllerApplications();
+    if (previous.isEmpty()) {
+        return true;
+    }
+
+    settings->setObservedControllerApplications({});
+    if (!settings->observedControllerApplications().isEmpty()) {
+        return false;
+    }
+    if (settings->save()) {
+        return true;
+    }
+
+    settings->setObservedControllerApplications(previous);
+    return false;
+}
+
 QStringList InputHandlerDBus::focusAwareApplications() const
 {
     return InputHandlerSettings::self()->focusAwareApplications();

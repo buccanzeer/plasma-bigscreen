@@ -8,12 +8,15 @@
 #include "devicewatcher.h"
 #include "windowfocustracker.h"
 
+#include <KSycoca>
+
 #include <QCoreApplication>
 #include <QDebug>
 #include <QDir>
 #include <QFile>
 
 #include <sys/inotify.h>
+#include <utility>
 #include <unistd.h>
 
 const QSet<QString> DeviceWatcher::s_ignoredProcesses = {
@@ -40,6 +43,7 @@ DeviceWatcher::DeviceWatcher(QObject *parent)
 
     m_notifier = new QSocketNotifier(m_inotifyFd, QSocketNotifier::Read, this);
     connect(m_notifier, &QSocketNotifier::activated, this, &DeviceWatcher::onInotifyEvent);
+    connect(KSycoca::self(), qOverload<>(&KSycoca::databaseChanged), this, &DeviceWatcher::updateFromReaders, Qt::QueuedConnection);
 }
 
 DeviceWatcher::~DeviceWatcher()
@@ -143,6 +147,7 @@ void DeviceWatcher::setFocusRules(const QStringList &applicationIds)
 void DeviceWatcher::updateFromReaders()
 {
     if (!m_focus || (m_readers.isEmpty() && m_destination == AutomaticDestination::System)) {
+        m_currentApplications.clear();
         return;
     }
 
@@ -152,7 +157,7 @@ void DeviceWatcher::updateFromReaders()
         setDestination(automaticDestination(m_readers, m_focusRules, applications, windows, m_focus->showingDesktop()));
     }
 
-    QStringList observed;
+    QSet<QString> observed;
     for (auto it = applications.cbegin(); it != applications.cend(); ++it) {
         const auto &candidate = it.value();
         if (candidate.id.isEmpty() || it.key() == m_myPid) {
@@ -162,11 +167,15 @@ void DeviceWatcher::updateFromReaders()
         // Only inspect identified application processes for the shortlist.
         const bool isReader = m_focusRules.isEmpty() ? readsController(it.key()) : m_readers.value(it.key()) == candidate.startTime;
         if (isReader && processStartTime(it.key()) == candidate.startTime) {
-            observed.append(candidate.id);
+            observed.insert(candidate.id);
         }
     }
-    if (!observed.isEmpty()) {
-        Q_EMIT applicationsObserved(observed);
+    // Report newly identified usage so clearing history stays effective
+    // while the same applications continue to hold their devices.
+    const auto newlyObserved = observed - m_currentApplications;
+    m_currentApplications = std::move(observed);
+    if (!newlyObserved.isEmpty()) {
+        Q_EMIT applicationsObserved(newlyObserved.values());
     }
 }
 

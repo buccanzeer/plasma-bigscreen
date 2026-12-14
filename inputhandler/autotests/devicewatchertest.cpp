@@ -1,0 +1,292 @@
+// SPDX-FileCopyrightText: 2026 buccanzeer <github@pirate.nz>
+// SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+
+#include "../devicewatcher.h"
+#include "window-management-server.h"
+
+#include <KSycoca>
+
+#include <QDir>
+#include <QFile>
+#include <QProcess>
+#include <QSignalSpy>
+#include <QTemporaryDir>
+#include <QTest>
+
+#include <array>
+#include <memory>
+#include <pty.h>
+#include <unistd.h>
+#include <wayland-server-core.h>
+
+using namespace Qt::StringLiterals;
+
+class PseudoTerminal
+{
+public:
+    ~PseudoTerminal()
+    {
+        if (m_master >= 0) {
+            close(m_master);
+        }
+    }
+
+    QString open()
+    {
+        int slave;
+        if (openpty(&m_master, &slave, nullptr, nullptr, nullptr) != 0) {
+            return {};
+        }
+        const auto path = QString::fromLocal8Bit(ttyname(slave));
+        close(slave);
+        return path;
+    }
+
+private:
+    int m_master = -1;
+};
+
+class FocusServer
+{
+public:
+    struct Window {
+        const char *appId;
+        uint32_t pid;
+        wl_resource *resource = nullptr;
+    };
+
+    explicit FocusServer(std::array<Window, 3> windows)
+        : m_windows(windows)
+    {
+    }
+
+    bool start()
+    {
+        if (!m_display || wl_display_add_socket(m_display.get(), "test-wayland") < 0) {
+            return false;
+        }
+        auto *loop = wl_display_get_event_loop(m_display.get());
+        m_notifier.setSocket(wl_event_loop_get_fd(loop));
+        m_notifier.setEnabled(true);
+        QObject::connect(&m_notifier, &QSocketNotifier::activated, &m_notifier, [this, loop] {
+            wl_event_loop_dispatch(loop, 0);
+            wl_display_flush_clients(m_display.get());
+        });
+        return restore();
+    }
+
+    ~FocusServer()
+    {
+        if (m_display) {
+            wl_display_destroy_clients(m_display.get());
+        }
+    }
+
+    void focus(int index)
+    {
+        m_active = index;
+        for (size_t i = 0; i < m_windows.size(); ++i) {
+            if (auto *resource = m_windows[i].resource) {
+                org_kde_plasma_window_send_state_changed(resource, state(i));
+            }
+        }
+        wl_display_flush_clients(m_display.get());
+    }
+
+    void remove()
+    {
+        wl_global_destroy(m_global);
+        m_global = nullptr;
+        wl_display_flush_clients(m_display.get());
+    }
+
+    bool restore()
+    {
+        // Version 8 supplies PIDs and uses numeric window IDs.
+        m_global = wl_global_create(m_display.get(), &org_kde_plasma_window_management_interface, 8, this, bind);
+        wl_display_flush_clients(m_display.get());
+        return m_global;
+    }
+
+private:
+    uint32_t state(size_t index) const
+    {
+        return int(index) == m_active ? ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE : 0;
+    }
+
+    static void bind(wl_client *client, void *data, uint32_t version, uint32_t id)
+    {
+        static const auto management = [] {
+            struct org_kde_plasma_window_management_interface implementation = {};
+            implementation.get_window = getWindow;
+            return implementation;
+        }();
+        auto *server = static_cast<FocusServer *>(data);
+        auto *resource = wl_resource_create(client, &org_kde_plasma_window_management_interface, version, id);
+        wl_resource_set_implementation(resource, &management, server, nullptr);
+        for (size_t i = 0; i < server->m_windows.size(); ++i) {
+            org_kde_plasma_window_management_send_window(resource, i);
+        }
+    }
+
+    static void getWindow(wl_client *client, wl_resource *management, uint32_t id, uint32_t index)
+    {
+        static const auto window = [] {
+            struct org_kde_plasma_window_interface implementation = {};
+            implementation.destroy = [](wl_client *, wl_resource *resource) {
+                wl_resource_destroy(resource);
+            };
+            return implementation;
+        }();
+        auto *server = static_cast<FocusServer *>(wl_resource_get_user_data(management));
+        auto &entry = server->m_windows.at(index);
+        auto *resource = wl_resource_create(client, &org_kde_plasma_window_interface, wl_resource_get_version(management), id);
+        entry.resource = resource;
+        wl_resource_set_implementation(resource, &window, &entry, [](wl_resource *destroyed) {
+            auto *entry = static_cast<Window *>(wl_resource_get_user_data(destroyed));
+            if (entry->resource == destroyed) {
+                entry->resource = nullptr;
+            }
+        });
+        org_kde_plasma_window_send_app_id_changed(resource, entry.appId);
+        org_kde_plasma_window_send_pid_changed(resource, entry.pid);
+        org_kde_plasma_window_send_state_changed(resource, server->state(index));
+        org_kde_plasma_window_send_initial_state(resource);
+    }
+
+    std::array<Window, 3> m_windows;
+    std::unique_ptr<wl_display, decltype(&wl_display_destroy)> m_display{wl_display_create(), wl_display_destroy};
+    wl_global *m_global = nullptr;
+    QSocketNotifier m_notifier{QSocketNotifier::Read};
+    int m_active = 2;
+};
+
+class DeviceWatcherTest : public QObject
+{
+    Q_OBJECT
+
+    void startReader(QProcess &process, const QString &path)
+    {
+        process.start(u"sh"_s, {u"-c"_s, uR"(exec 3<"$1" || exit; echo ready; read -r line)"_s, u"reader"_s, path});
+        QVERIFY(process.waitForReadyRead());
+        QCOMPARE(process.readLine(), QByteArray("ready\n"));
+    }
+
+    void writeEntry(const QString &path, const QByteArray &type = "Application")
+    {
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QVERIFY(file.write("[Desktop Entry]\nType=" + type + "\nName=Reader\nExec=sh\n") > 0);
+    }
+
+    void rebuildDatabase()
+    {
+        QCOMPARE(QProcess::execute(u"kbuildsycoca6"_s, {u"--noincremental"_s}), 0);
+    }
+
+private Q_SLOTS:
+    void routingAndDatabaseChanges()
+    {
+        using enum AutomaticDestination;
+        QTemporaryDir sandbox;
+        QVERIFY(sandbox.isValid());
+        const auto home = sandbox.path().toLocal8Bit();
+        qputenv("XDG_RUNTIME_DIR", home);
+        qputenv("XDG_DATA_HOME", home);
+        qputenv("XDG_CONFIG_HOME", home);
+        qputenv("XDG_CACHE_HOME", home);
+        qputenv("XDG_DATA_DIRS", home);
+        qputenv("XDG_CONFIG_DIRS", home);
+        qputenv("WAYLAND_DISPLAY", "test-wayland");
+        qunsetenv("WAYLAND_SOCKET");
+
+        QVERIFY(QDir(sandbox.path()).mkdir(u"applications"_s));
+        const auto readerEntry = sandbox.filePath(u"applications/org.example.Reader.desktop"_s);
+        writeEntry(readerEntry);
+        writeEntry(sandbox.filePath(u"applications/org.example.Second.desktop"_s));
+        PseudoTerminal firstTerminal;
+        PseudoTerminal secondTerminal;
+        const auto firstPath = firstTerminal.open();
+        const auto secondPath = secondTerminal.open();
+        QVERIFY(!firstPath.isEmpty() && !secondPath.isEmpty());
+
+        QProcess firstReader;
+        QProcess secondReader;
+        startReader(firstReader, firstPath);
+        startReader(secondReader, secondPath);
+        FocusServer server({{
+            {"org.example.Reader", uint32_t(firstReader.processId())},
+            {"org.example.Second", uint32_t(secondReader.processId())},
+            {"org.example.Other", uint32_t(QCoreApplication::applicationPid())},
+        }});
+        QVERIFY(server.start());
+
+        DeviceWatcher watcher;
+        SuppressionPolicy policy;
+        QList<std::pair<bool, bool>> decisions;
+        connect(&watcher, &DeviceWatcher::destinationChanged, this, [&](AutomaticDestination destination) {
+            const auto result = policy.update(destination, {});
+            decisions.emplaceBack(result.suppressed, result.announce);
+        });
+        const auto check = [&](AutomaticDestination destination, bool suppressed, bool announce) {
+            QTRY_COMPARE(watcher.destination(), destination);
+            QVERIFY(!decisions.isEmpty());
+            QCOMPARE(decisions.takeLast(), (std::pair{suppressed, announce}));
+            QVERIFY(decisions.isEmpty());
+        };
+
+        watcher.setFocusRules({u"org.example.Reader"_s});
+        QSignalSpy observations(&watcher, &DeviceWatcher::applicationsObserved);
+        watcher.addDevicePath(firstPath);
+        QTRY_VERIFY(!observations.isEmpty());
+        QCOMPARE(watcher.destination(), System);
+        // Static window and reader state. Only the application database changes.
+        decisions.clear();
+        QVERIFY(QFile::remove(readerEntry));
+        rebuildDatabase();
+        check(Unresolved, true, false);
+        QVERIFY(!QTest::currentTestFailed());
+        QSignalSpy databaseChanges(KSycoca::self(), qOverload<>(&KSycoca::databaseChanged));
+        writeEntry(readerEntry, "Link");
+        rebuildDatabase();
+        QTRY_VERIFY(!databaseChanges.isEmpty());
+        QCOMPARE(watcher.destination(), Unresolved);
+        QVERIFY(decisions.isEmpty());
+        writeEntry(readerEntry);
+        rebuildDatabase();
+        check(System, false, false);
+
+        observations.clear();
+        // Lose focus, then confirm a takeover at the same effective suppression.
+        server.focus(-1);
+        check(Unresolved, true, false);
+        server.focus(0);
+        check(Application, true, true);
+        server.focus(2);
+        check(System, false, true);
+        QVERIFY(observations.isEmpty());
+
+        watcher.addDevicePath(secondPath);
+        check(Application, true, true);
+        QCOMPARE(observations.size(), 1);
+        QCOMPARE(observations.takeFirst().first().toStringList(), QStringList{u"org.example.Second"_s});
+        watcher.removeDevicePath(secondPath);
+        check(System, false, true);
+        server.remove();
+        check(Unresolved, true, false);
+        QVERIFY(server.restore());
+        check(System, false, false);
+
+        server.focus(0);
+        check(Application, true, true);
+        firstReader.closeWriteChannel();
+        QVERIFY(firstReader.waitForFinished());
+        check(System, false, true);
+        watcher.removeDevicePath(firstPath);
+        secondReader.closeWriteChannel();
+        QVERIFY(secondReader.waitForFinished());
+    }
+};
+
+QTEST_GUILESS_MAIN(DeviceWatcherTest)
+#include "devicewatchertest.moc"

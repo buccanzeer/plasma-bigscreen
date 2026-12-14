@@ -50,6 +50,7 @@ private:
 
     WindowFocusTracker *m_focus = nullptr;
     QSet<QString> m_focusRules;
+    QSet<QString> m_currentApplications;
     ControllerReaders m_readers;
 
     int m_inotifyFd = -1;

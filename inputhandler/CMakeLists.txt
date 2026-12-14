@@ -83,4 +83,6 @@ if (BUILD_TESTING)
         TEST_NAME focusedsuppressiontest
         LINK_LIBRARIES Qt::Test KF6::Service KF6::KIOCore
     )
+
+    add_subdirectory(autotests)
 endif()

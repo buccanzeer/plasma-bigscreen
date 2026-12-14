@@ -74,6 +74,7 @@ public Q_SLOTS:
     // whatever the manual and automatic layers resolve to.
     Q_SCRIPTABLE void beginIgnoreSuppression();
     Q_SCRIPTABLE void endIgnoreSuppression();
+    Q_SCRIPTABLE bool clearControllerApplicationHistory();
     Q_SCRIPTABLE void setFocusAwareApplication(const QString &applicationId, bool enabled);
     Q_SCRIPTABLE void setControllerEnabled(const QString &uniqueIdentifier, bool enabled);
     Q_SCRIPTABLE void setStartButtonEnabledWhenSuppressed(const QString &uniqueIdentifier, bool enabled);

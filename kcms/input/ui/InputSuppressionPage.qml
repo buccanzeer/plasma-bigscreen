@@ -32,6 +32,7 @@ Bigscreen.ScrollablePage {
     property bool showAllApps: false
     property string preferredApplicationId: ""
     property bool restoreApplicationFocus: false
+    property bool clearHistoryFailed: false
 
     onActiveFocusChanged: {
         if (activeFocus) {
@@ -95,7 +96,7 @@ Bigscreen.ScrollablePage {
             enabled: root.applicationRulesEnabled
 
             property Item upDelegate: (visible && enabled) ? focusApplicationDelegate : showAllApplicationsDelegate.upDelegate
-            property Item downDelegate: (visible && enabled) ? focusApplicationDelegate : null
+            property Item downDelegate: (visible && enabled) ? focusApplicationDelegate : clearHistoryDelegate.availableDelegate
             KeyNavigation.up: showAllApplicationsDelegate.upDelegate
             KeyNavigation.down: focusRuleDelegate
 
@@ -114,12 +115,32 @@ Bigscreen.ScrollablePage {
             checked: !!root.selectedApplication && kcm.focusAwareApplications.includes(root.selectedApplication.id)
 
             KeyNavigation.up: focusApplicationDelegate.upDelegate
+            KeyNavigation.down: clearHistoryDelegate.availableDelegate
 
             onClicked: {
                 const application = root.selectedApplication.id;
                 kcm.setFocusAwareApplication(application, !kcm.focusAwareApplications.includes(application));
                 checked = Qt.binding(() => !!root.selectedApplication && kcm.focusAwareApplications.includes(root.selectedApplication.id));
             }
+        }
+
+        Bigscreen.ButtonDelegate {
+            id: clearHistoryDelegate
+            text: i18n("Clear application history")
+            description: i18n("Saved exceptions stay in the list. Apps can be observed again when they use a controller.")
+            visible: kcm.focusRulesAvailable
+            enabled: kcm.serviceAvailable
+
+            readonly property Item availableDelegate: (visible && enabled) ? clearHistoryDelegate : null
+            KeyNavigation.up: focusRuleDelegate.visible && focusRuleDelegate.enabled
+                ? focusRuleDelegate : showAllApplicationsDelegate.upDelegate
+
+            onClicked: root.clearHistoryFailed = !kcm.clearControllerApplicationHistory()
+        }
+
+        Bigscreen.TextDelegate {
+            visible: clearHistoryDelegate.visible && root.clearHistoryFailed
+            text: i18n("Could not clear application history")
         }
     }
 

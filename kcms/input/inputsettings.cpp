@@ -222,6 +222,21 @@ void InputSettings::updateApplications()
     }
 }
 
+bool InputSettings::clearControllerApplicationHistory()
+{
+    if (!m_interface || !m_focusRulesAvailable) {
+        return false;
+    }
+
+    QDBusPendingReply<bool> reply = m_interface->clearControllerApplicationHistory();
+    reply.waitForFinished();
+    if (reply.isError()) {
+        qWarning() << "Failed to clear controller application history:" << reply.error().message();
+        return false;
+    }
+    return reply.value();
+}
+
 void InputSettings::setFocusAwareApplication(const QString &applicationId, bool enabled)
 {
     if (!m_interface || !m_focusRulesAvailable || applicationId.isEmpty()) {

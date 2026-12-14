@@ -51,6 +51,7 @@ public:
     QStringList focusAwareApplications() const;
     QStringList observedControllerApplications() const;
     QVariantList applications() const;
+    Q_INVOKABLE bool clearControllerApplicationHistory();
     Q_INVOKABLE void setFocusAwareApplication(const QString &applicationId, bool enabled);
 
     QVariantList connectedControllers() const;
