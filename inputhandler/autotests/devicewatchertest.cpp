@@ -356,6 +356,7 @@ private Q_SLOTS:
         QTest::newRow("reader-changed-directory") << true << u"chdir"_s;
         QTest::newRow("same-directory-different-argument") << false << u"different-argument"_s;
         QTest::newRow("same-directory-matching-argument") << false << u"matching-argument"_s;
+        QTest::newRow("contradictory-working-directory") << false << u"different-directory"_s;
     }
 
     void launchTarget()
@@ -364,7 +365,8 @@ private Q_SLOTS:
         QFETCH(bool, alphaInstalled);
         QFETCH(QString, launch);
         const bool verified = launch == u"matching-argument";
-        const bool sameDirectory = verified || launch == u"different-argument";
+        const bool contradictsPath = launch == u"different-directory";
+        const bool sameDirectory = verified || contradictsPath || launch == u"different-argument";
         const bool absoluteTarget = sameDirectory || launch == u"absolute";
         QTemporaryDir layout(sandbox.filePath(u"relative-launch.XXXXXX"_s));
         QVERIFY(layout.isValid());
@@ -394,7 +396,8 @@ private Q_SLOTS:
         } else {
             QVERIFY(!QFile::exists(alphaEntry) || QFile::remove(alphaEntry));
         }
-        QVERIFY(writeLauncher(beta, betaDir, verified ? alphaTarget : betaTarget));
+        const auto declaredBetaDirectory = contradictsPath ? layout.path() : betaDir;
+        QVERIFY(writeLauncher(beta, declaredBetaDirectory, (verified || contradictsPath) ? alphaTarget : betaTarget));
         QVERIFY(writeFile(betaDir + u'/' + betaScript, "echo ready; read -r stop <&4\n"));
         QVERIFY(writeFile(alphaDir + u'/' + alphaScript, R"(exec 3<"$TEST_CONTROLLER" 4<&0 || exit 1
             if [ "$TEST_CHANGE_DIR" = 1 ]; then
@@ -410,7 +413,7 @@ private Q_SLOTS:
         const auto second = u"org.example.Second"_s;
         writeEntry(sandbox.filePath(u"applications/org.example.Second.desktop"_s));
         rebuildDatabase();
-        QTRY_VERIFY(KService::serviceByDesktopName(beta) && KService::serviceByDesktopName(beta)->workingDirectory() == betaDir);
+        QTRY_VERIFY(KService::serviceByDesktopName(beta) && KService::serviceByDesktopName(beta)->workingDirectory() == declaredBetaDirectory);
 
         PseudoTerminal terminal;
         PseudoTerminal secondTerminal;
