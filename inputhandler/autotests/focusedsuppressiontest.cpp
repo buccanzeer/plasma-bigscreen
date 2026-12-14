@@ -1,14 +1,18 @@
 // SPDX-FileCopyrightText: 2026 buccanzeer <github@pirate.nz>
 // SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
+#include "../processidentity.h"
 #include "../focussuppressionpolicy.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+
+#include <algorithm>
 
 using namespace Qt::StringLiterals;
 
@@ -200,6 +204,32 @@ private Q_SLOTS:
         // The launcher can own the controller even when the game has no descriptor.
         windows[1].active = true;
         QCOMPARE(automaticDestination({{pid, start}}, {id}, applications, windows, false), AutomaticDestination::Application);
+        using enum AutomaticDestination;
+        const ControllerReaders launcher{{pid, start}};
+        const WindowFocus unnamedParent{processIdentity(pid).parentPid, processStartTime(processIdentity(pid).parentPid), {}, false, true};
+        for (auto incomplete : {QList<WindowFocus>{windows[0], {child, childStart, {}, true, false}},
+                                QList<WindowFocus>{windows[0], windows[1], unnamedParent}}) {
+            for (int order = 0; order < 2; ++order) {
+                SuppressionPolicy policy;
+                QVERIFY(!policy.update(System, {}).suppressed);
+                const auto destination = automaticDestination(launcher, {id}, applications, incomplete, false);
+                QCOMPARE(destination, Application);
+                const auto takeover = policy.update(destination, {});
+                QVERIFY(takeover.suppressed && takeover.announce);
+                const auto recovered = policy.update(automaticDestination(launcher, {id}, applications, windows, false), {});
+                QVERIFY(recovered.suppressed && !recovered.announce);
+
+                auto invalid = incomplete;
+                auto active = std::ranges::find(invalid, true, &WindowFocus::active);
+                ++active->startTime;
+                QCOMPARE(automaticDestination(launcher, {id}, applications, invalid, false), Unresolved);
+                *active = {unnamedParent.pid, unnamedParent.startTime, {}, true, false};
+                QCOMPARE(automaticDestination(launcher, {id}, applications, invalid, false), Unresolved);
+                invalid.append(windows[1]);
+                QCOMPARE(automaticDestination(launcher, {id}, applications, invalid, false), Unresolved);
+                std::ranges::reverse(incomplete);
+            }
+        }
         game.closeWriteChannel();
         QVERIFY(game.waitForFinished());
     }
@@ -211,22 +241,56 @@ private Q_SLOTS:
         qputenv("XDG_DATA_HOME", data.path().toLocal8Bit());
         qputenv("XDG_CACHE_HOME", data.path().toLocal8Bit());
         QVERIFY(QDir(data.path()).mkdir(u"applications"_s));
-        QFile entry(data.filePath(u"applications/org.example.Launcher.desktop"_s));
-        QVERIFY(entry.open(QIODevice::WriteOnly));
-        entry.write("[Desktop Entry]\nType=Application\nName=Test launcher\nExec=focusedsuppressiontest %U\n");
-        entry.close();
+        const auto executable = QCoreApplication::applicationFilePath();
+        const QByteArray path = QFileInfo(executable).absolutePath().toLocal8Bit() + ':' + qgetenv("PATH");
+        qputenv("PATH", path);
+        const auto collision = data.filePath(QFileInfo(executable).fileName());
+        const auto alias = data.filePath(u"launcher alias"_s);
+        QVERIFY(QFile::copy(executable, collision));
+        QVERIFY(QFile::link(executable, alias));
+
+        const QList<std::pair<QString, QString>> entries{
+            {u"Exact"_s, executable},
+            {u"Alias"_s, alias},
+            {u"Collision"_s, collision},
+            {u"Missing"_s, data.filePath(u"missing/focusedsuppressiontest"_s)},
+            {u"Bare"_s, QFileInfo(executable).fileName()},
+            {u"UnknownBare"_s, u"unknown-controller-test-launcher"_s},
+            {u"Wrapper"_s, u"/bin/sh"_s},
+        };
+        for (const auto &[id, program] : entries) {
+            QFile entry(data.filePath(u"applications/"_s + id + u".desktop"_s));
+            QVERIFY(entry.open(QIODevice::WriteOnly));
+            entry.write("[Desktop Entry]\nType=Application\nName=Test launcher\nExec=\"" + program.toUtf8() + "\" %U\n");
+        }
 
         QProcess helper;
         helper.start(u"cat"_s, QStringList{});
         QVERIFY(helper.waitForStarted());
         const auto pid = QCoreApplication::applicationPid();
         const auto child = helper.processId();
-        const auto id = u"org.example.Launcher"_s;
-        QList<WindowFocus> windows{{child, processStartTime(child), id, false, false}};
-        auto applications = readerApplications(windows);
-        QCOMPARE(applications.value(child).id, id);
-        QCOMPARE(applications.value(pid).id, id);
-        QCOMPARE(applications.value(pid).startTime, processStartTime(pid));
+        const auto start = processStartTime(pid);
+        for (const auto &[id, program] : entries) {
+            const QList<WindowFocus> windows{{child, processStartTime(child), id, false, false}};
+            const auto applications = readerApplications(windows);
+            QCOMPARE(applications.value(child).id, id);
+            const bool verified = id == u"Exact" || id == u"Alias" || id == u"Bare";
+            QCOMPARE(applications.contains(pid), verified);
+            const auto destination = automaticDestination({{pid, start}}, {id}, applications, windows, true);
+            QCOMPARE(destination, verified ? AutomaticDestination::System : AutomaticDestination::Unresolved);
+            SuppressionPolicy policy;
+            QCOMPARE(policy.update(destination, {}).suppressed, !verified);
+        }
+
+        QProcess otherHelper;
+        otherHelper.start(u"cat"_s, QStringList{});
+        QVERIFY(otherHelper.waitForStarted());
+        QList<WindowFocus> windows{{child, processStartTime(child), u"Exact"_s, false, false}};
+        windows.append({otherHelper.processId(), processStartTime(otherHelper.processId()), u"Alias"_s, false, false});
+        QVERIFY(readerApplications(windows).value(pid).id.isEmpty());
+        windows.removeLast();
+        otherHelper.closeWriteChannel();
+        QVERIFY(otherHelper.waitForFinished());
 
         windows.append({pid, processStartTime(pid), {}, false, false});
         QVERIFY(readerApplications(windows).value(pid).id.isEmpty());

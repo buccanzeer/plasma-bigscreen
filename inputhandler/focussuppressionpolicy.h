@@ -17,14 +17,6 @@ struct WindowFocus {
     bool activeTransient;
 };
 
-struct ProcessIdentity {
-    qint64 parentPid = 0;
-    quint64 startTime = 0;
-};
-
-ProcessIdentity processIdentity(qint64 pid);
-quint64 processStartTime(qint64 pid);
-
 struct ReaderApplication {
     QString id;
     quint64 startTime = 0;

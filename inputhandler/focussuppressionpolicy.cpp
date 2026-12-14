@@ -2,95 +2,54 @@
 // SPDX-License-Identifier: GPL-2.0-only OR GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 #include "focussuppressionpolicy.h"
+#include "processidentity.h"
 
 #include <KIO/DesktopExecParser>
 #include <KService>
 
-#include <QFile>
+#include <QDir>
 #include <QFileInfo>
+#include <QStandardPaths>
 
 #include <algorithm>
 
-ProcessIdentity processIdentity(qint64 pid)
-{
-    if (pid <= 0) {
-        return {};
-    }
-
-    QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
-    if (!stat.open(QIODevice::ReadOnly)) {
-        return {};
-    }
-
-    // The comm field is parenthesized and can contain spaces and parentheses.
-    const QByteArray contents = stat.readAll();
-    const auto endOfComm = contents.lastIndexOf(')');
-    if (endOfComm < 0) {
-        return {};
-    }
-    const auto fields = contents.sliced(endOfComm + 1).trimmed().split(' ');
-    // Fields 4 (ppid) and 22 (starttime), after pid, comm and state.
-    return {fields.value(1).toLongLong(), fields.value(19).toULongLong()};
-}
-
-quint64 processStartTime(qint64 pid)
-{
-    return processIdentity(pid).startTime;
-}
-
-static AutomaticDestination applicationFocus(const QString &applicationId, const QList<WindowFocus> &windows, bool showingDesktop)
+static AutomaticDestination applicationFocus(const ReaderApplication &application,
+                                             qint64 readerPid,
+                                             const QList<WindowFocus> &windows)
 {
     using enum AutomaticDestination;
-    const auto activeWindows = std::ranges::count(windows, true, &WindowFocus::active);
-    if (activeWindows != 1 && !(activeWindows == 0 && showingDesktop)) {
-        return Unresolved;
-    }
-
     bool hasWindow = false;
-    bool incomplete = false;
+    bool missingMetadata = false;
+    bool focused = false;
     for (const auto &window : windows) {
-        hasWindow |= window.applicationId == applicationId;
+        hasWindow |= window.applicationId == application.id;
         if (!window.active && !window.activeTransient) {
             continue;
         }
-        if (!window.startTime || window.applicationId.isEmpty()) {
-            incomplete = true;
-            continue;
-        }
-        if (window.applicationId == applicationId) {
-            if (processStartTime(window.pid) == window.startTime) {
-                // A verified foreground match is decisive even if another
-                // member of the transient chain could not be identified.
-                return Application;
-            }
-            incomplete = true;
-        }
-    }
-    return hasWindow && !incomplete ? System : Unresolved;
-}
-
-// A selected application may provide a controller to one of its children,
-// such as a game. Keep suppression if a focused child's ancestry reaches
-// the reader or cannot be resolved reliably.
-static AutomaticDestination descendantFocus(const WindowFocus &window, qint64 readerPid, quint64 readerStartTime)
-{
-    using enum AutomaticDestination;
-    auto identity = processIdentity(window.pid);
-    if (!identity.startTime || identity.startTime != window.startTime) {
-        return Unresolved;
-    }
-
-    while (identity.parentPid > 1 && identity.startTime >= readerStartTime) {
-        const auto parent = processIdentity(identity.parentPid);
-        if (!parent.startTime || parent.startTime > identity.startTime) {
+        if (!window.startTime || processStartTime(window.pid) != window.startTime) {
             return Unresolved;
         }
-        if (identity.parentPid == readerPid) {
-            return parent.startTime == readerStartTime ? Application : Unresolved;
-        }
-        identity = parent;
+        focused |= window.applicationId == application.id;
+        missingMetadata |= window.applicationId.isEmpty();
     }
-    return System;
+    if (focused) {
+        return Application;
+    }
+
+    bool unknownAncestry = false;
+    for (const auto &window : windows) {
+        // Only the unique active window can confirm a takeover when its
+        // identity or its transient chain has incomplete desktop metadata.
+        if (!window.active && (!window.activeTransient || missingMetadata)) {
+            continue;
+        }
+        const auto ancestry = processAncestry(window.pid, window.startTime, readerPid, application.startTime);
+        if (ancestry == ProcessAncestry::Descendant) {
+            return Application;
+        }
+        unknownAncestry |= ancestry == ProcessAncestry::Unknown;
+    }
+    return hasWindow && !missingMetadata && !unknownAncestry ? System : Unresolved;
 }
 
 ReaderApplications readerApplications(const QList<WindowFocus> &windows)
@@ -126,11 +85,15 @@ ReaderApplications readerApplications(const QList<WindowFocus> &windows)
         }
         addCandidate(candidates, it.key(), identity.startTime, id);
 
-        // A window can belong to a helper while the desktop executable that
-        // launched it opens the controller. Match only a verified ancestor
-        // whose executable name agrees with the desktop entry.
-        const auto program = KIO::DesktopExecParser::executableName(service->exec());
-        if (program.isEmpty()) {
+        // Resolve a bare command using the handler's PATH. A basename
+        // alone does not tell us which executable actually started the helper.
+        const auto program = KIO::DesktopExecParser::executablePath(service->exec());
+        const auto path = program.contains(QLatin1Char('/')) ? program : QStandardPaths::findExecutable(program);
+        if (!QDir::isAbsolutePath(path)) {
+            continue;
+        }
+        const auto executable = QFileInfo(path).canonicalFilePath();
+        if (executable.isEmpty()) {
             continue;
         }
         auto child = identity;
@@ -139,8 +102,7 @@ ReaderApplications readerApplications(const QList<WindowFocus> &windows)
             if (!parent.startTime || parent.startTime > child.startTime) {
                 break;
             }
-            const auto executable = QFile::symLinkTarget(QStringLiteral("/proc/%1/exe").arg(child.parentPid));
-            if (QFileInfo(executable).fileName() == program) {
+            if (processExecutable(child.parentPid, parent.startTime) == executable) {
                 // Never override missing or conflicting identity on the reader's own window.
                 const auto ownWindow = direct.constFind(child.parentPid);
                 if (ownWindow == direct.cend()) {
@@ -168,6 +130,9 @@ AutomaticDestination automaticDestination(const ControllerReaders &readers,
         return readers.isEmpty() ? System : Application;
     }
 
+    const auto activeWindows = std::ranges::count(windows, true, &WindowFocus::active);
+    const bool focusKnown = activeWindows == 1 || (activeWindows == 0 && showingDesktop);
+
     // Suppression is global. A confirmed application takes precedence over uncertainty.
     auto destination = System;
     for (auto it = readers.cbegin(); it != readers.cend(); ++it) {
@@ -182,24 +147,12 @@ AutomaticDestination automaticDestination(const ControllerReaders &readers,
             return Application;
         }
 
-        const auto focus = applicationFocus(application.id, windows, showingDesktop);
+        const auto focus = focusKnown ? applicationFocus(application, pid, windows) : Unresolved;
         if (focus == Application) {
             return Application;
         }
         if (focus == Unresolved) {
             destination = Unresolved;
-            continue;
-        }
-        for (const auto &window : windows) {
-            if (window.active || window.activeTransient) {
-                const auto descendant = descendantFocus(window, pid, startTime);
-                if (descendant == Application) {
-                    return Application;
-                }
-                if (descendant == Unresolved) {
-                    destination = Unresolved;
-                }
-            }
         }
     }
     return destination;

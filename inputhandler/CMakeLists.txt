@@ -26,6 +26,7 @@ target_sources(plasma-bigscreen-inputhandler PRIVATE
     devicewatcher.cpp
     windowfocustracker.cpp
     focussuppressionpolicy.cpp
+    processidentity.cpp
     inputhandlerdbus.cpp
     ${inputhandler_dbus_SRCS}
 )
@@ -78,7 +79,7 @@ install(FILES 40-uinput.rules DESTINATION ${KDE_INSTALL_LIBDIR}/udev/rules.d)
 if (BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     include(ECMAddTests)
-    ecm_add_test(autotests/focusedsuppressiontest.cpp focussuppressionpolicy.cpp
+    ecm_add_test(autotests/focusedsuppressiontest.cpp focussuppressionpolicy.cpp processidentity.cpp
         TEST_NAME focusedsuppressiontest
         LINK_LIBRARIES Qt::Test KF6::Service KF6::KIOCore
     )
