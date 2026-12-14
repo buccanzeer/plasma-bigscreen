@@ -54,18 +54,21 @@ public:
         return m_bound && m_showingDesktop;
     }
 
-    QList<WindowFocus> snapshot() const
+    std::optional<QList<WindowFocus>> snapshot() const
     {
+        if (!m_bound || m_initialSync) {
+            return std::nullopt;
+        }
         QList<WindowFocus> windows;
         for (const auto &[proxy, window] : m_windows) {
             if (window->unmapped) {
                 continue;
             }
             if (!window->initialized) {
-                return {};
+                return std::nullopt;
             }
             if (window->focus.active && processStartTime(window->focus.pid) != window->focus.startTime) {
-                return {};
+                return std::nullopt;
             }
             windows.append(window->focus);
         }
@@ -77,7 +80,7 @@ public:
             for (auto *parent = window->parent; parent;) {
                 const auto it = m_windows.find(parent);
                 if (it == m_windows.end() || it->second->unmapped || visited.contains(parent)) {
-                    return {};
+                    return std::nullopt;
                 }
                 visited.insert(parent);
                 auto focus = it->second->focus;
@@ -110,6 +113,18 @@ private:
                         provider->m_bound = true;
                         provider->m_dirty = true;
                         provider->m_global = name;
+                        // The bind request can precede the initial window announcements.
+                        static const wl_callback_listener synced{
+                            .done = [](void *data, wl_callback *callback, uint32_t) {
+                                auto *provider = static_cast<Provider *>(data);
+                                wl_callback_destroy(callback);
+                                provider->m_initialSync = nullptr;
+                                provider->m_applicationsChanged = true;
+                                provider->m_dirty = true;
+                            },
+                        };
+                        provider->m_initialSync = wl_display_sync(provider->m_display);
+                        wl_callback_add_listener(provider->m_initialSync, &synced, provider);
                     }
                 },
             .global_remove =
@@ -264,6 +279,10 @@ private:
             }
         }
         m_windows.clear();
+        if (m_initialSync) {
+            wl_callback_destroy(m_initialSync);
+            m_initialSync = nullptr;
+        }
         m_applicationsChanged = true;
         wl_proxy_destroy(reinterpret_cast<wl_proxy *>(object()));
         m_bound = false;
@@ -273,6 +292,7 @@ private:
     WindowFocusTracker *const m_owner;
     wl_display *m_display = nullptr;
     wl_registry *m_registry = nullptr;
+    wl_callback *m_initialSync = nullptr;
     QSocketNotifier m_readable{QSocketNotifier::Read};
     QSocketNotifier m_writable{QSocketNotifier::Write};
     QTimer m_retry;
@@ -292,7 +312,7 @@ WindowFocusTracker::WindowFocusTracker(QObject *parent)
 
 WindowFocusTracker::~WindowFocusTracker() = default;
 
-QList<WindowFocus> WindowFocusTracker::snapshot() const
+std::optional<QList<WindowFocus>> WindowFocusTracker::snapshot() const
 {
     return m_provider->snapshot();
 }

@@ -73,7 +73,7 @@ void DeviceWatcher::addDevicePath(const QString &devicePath)
     if (!m_focus) {
         m_focus = new WindowFocusTracker(this);
         connect(m_focus, &WindowFocusTracker::changed, this, [this](bool applicationsChanged) {
-            if (applicationsChanged || !m_focusRules.isEmpty()) {
+            if (applicationsChanged || m_waitingForSnapshot || !m_focusRules.isEmpty()) {
                 updateFromReaders();
             }
         });
@@ -128,6 +128,19 @@ void DeviceWatcher::checkDeviceAccess()
 {
     m_readers.clear();
     const bool othersFound = !m_devicePaths.isEmpty() && scanReaders();
+    if (!othersFound) {
+        m_observedReaders.clear();
+    } else {
+        // Device events can end usage even while window identities are unavailable.
+        m_observedReaders.removeIf([this](auto it) {
+            const auto pid = it.key();
+            const auto startTime = it.value().startTime;
+            if (m_focusRules.isEmpty()) {
+                return !readsController(pid) || processStartTime(pid) != startTime;
+            }
+            return m_readers.value(pid) != startTime;
+        });
+    }
     if (!othersFound || m_focusRules.isEmpty()) {
         setDestination(othersFound ? AutomaticDestination::Application : AutomaticDestination::System);
     }
@@ -147,17 +160,30 @@ void DeviceWatcher::setFocusRules(const QStringList &applicationIds)
 void DeviceWatcher::updateFromReaders()
 {
     if (!m_focus || (m_readers.isEmpty() && m_destination == AutomaticDestination::System)) {
-        m_currentApplications.clear();
+        m_waitingForSnapshot = false;
         return;
     }
 
     const auto windows = m_focus->snapshot();
-    const auto applications = readerApplications(windows);
+    m_waitingForSnapshot = !windows.has_value();
+    if (!windows) {
+        if (!m_focusRules.isEmpty()) {
+            setDestination(AutomaticDestination::Unresolved);
+        }
+        return;
+    }
+    const auto applications = readerApplications(*windows);
     if (!m_focusRules.isEmpty()) {
-        setDestination(automaticDestination(m_readers, m_focusRules, applications, windows, m_focus->showingDesktop()));
+        setDestination(automaticDestination(m_readers, m_focusRules, applications, *windows, m_focus->showingDesktop()));
     }
 
-    QSet<QString> observed;
+    QSet<QString> previousIds;
+    for (const auto &reader : std::as_const(m_observedReaders)) {
+        previousIds.insert(reader.id);
+    }
+
+    ReaderApplications observed;
+    QSet<QString> newlyObserved;
     for (auto it = applications.cbegin(); it != applications.cend(); ++it) {
         const auto &candidate = it.value();
         if (candidate.id.isEmpty() || it.key() == m_myPid) {
@@ -167,13 +193,15 @@ void DeviceWatcher::updateFromReaders()
         // Only inspect identified application processes for the shortlist.
         const bool isReader = m_focusRules.isEmpty() ? readsController(it.key()) : m_readers.value(it.key()) == candidate.startTime;
         if (isReader && processStartTime(it.key()) == candidate.startTime) {
-            observed.insert(candidate.id);
+            observed.insert(it.key(), candidate);
+            if (!previousIds.contains(candidate.id)) {
+                newlyObserved.insert(candidate.id);
+            }
         }
     }
     // Report newly identified usage so clearing history stays effective
     // while the same applications continue to hold their devices.
-    const auto newlyObserved = observed - m_currentApplications;
-    m_currentApplications = std::move(observed);
+    m_observedReaders = std::move(observed);
     if (!newlyObserved.isEmpty()) {
         Q_EMIT applicationsObserved(newlyObserved.values());
     }

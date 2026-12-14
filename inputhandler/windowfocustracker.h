@@ -7,6 +7,7 @@
 
 #include <QObject>
 #include <memory>
+#include <optional>
 
 // Uses a separate Wayland connection so the input handler can keep using
 // QCoreApplication. A disconnected or unavailable provider yields no snapshot.
@@ -18,7 +19,7 @@ public:
     explicit WindowFocusTracker(QObject *parent);
     ~WindowFocusTracker() override;
 
-    QList<WindowFocus> snapshot() const;
+    std::optional<QList<WindowFocus>> snapshot() const;
     bool showingDesktop() const;
 
 Q_SIGNALS:

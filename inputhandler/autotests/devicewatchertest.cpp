@@ -57,7 +57,7 @@ public:
     };
 
     explicit FocusServer(std::array<Window, 3> windows)
-        : m_windows(windows)
+        : m_windows{windows[0], windows[1], windows[2], {"org.example.Pending", uint32_t(QCoreApplication::applicationPid())}}
     {
     }
 
@@ -94,6 +94,25 @@ public:
         wl_display_flush_clients(m_display.get());
     }
 
+    void announcePendingWindow()
+    {
+        m_pendingAnnounced = true;
+        org_kde_plasma_window_management_send_window(m_management, m_windows.size() - 1);
+        wl_display_flush_clients(m_display.get());
+    }
+
+    bool pendingWindowRequested() const
+    {
+        return m_windows.back().resource;
+    }
+
+    void completePendingWindow()
+    {
+        m_pendingInitialized = true;
+        org_kde_plasma_window_send_initial_state(m_windows.back().resource);
+        wl_display_flush_clients(m_display.get());
+    }
+
     void remove()
     {
         wl_global_destroy(m_global);
@@ -125,7 +144,9 @@ private:
         auto *server = static_cast<FocusServer *>(data);
         auto *resource = wl_resource_create(client, &org_kde_plasma_window_management_interface, version, id);
         wl_resource_set_implementation(resource, &management, server, nullptr);
-        for (size_t i = 0; i < server->m_windows.size(); ++i) {
+        server->m_management = resource;
+        const auto count = server->m_windows.size() - (server->m_pendingAnnounced ? 0 : 1);
+        for (size_t i = 0; i < count; ++i) {
             org_kde_plasma_window_management_send_window(resource, i);
         }
     }
@@ -152,10 +173,15 @@ private:
         org_kde_plasma_window_send_app_id_changed(resource, entry.appId);
         org_kde_plasma_window_send_pid_changed(resource, entry.pid);
         org_kde_plasma_window_send_state_changed(resource, server->state(index));
-        org_kde_plasma_window_send_initial_state(resource);
+        if (&entry != &server->m_windows.back() || server->m_pendingInitialized) {
+            org_kde_plasma_window_send_initial_state(resource);
+        }
     }
 
-    std::array<Window, 3> m_windows;
+    std::array<Window, 4> m_windows;
+    wl_resource *m_management = nullptr;
+    bool m_pendingAnnounced = false;
+    bool m_pendingInitialized = false;
     std::unique_ptr<wl_display, decltype(&wl_display_destroy)> m_display{wl_display_create(), wl_display_destroy};
     wl_global *m_global = nullptr;
     QSocketNotifier m_notifier{QSocketNotifier::Read};
@@ -168,7 +194,14 @@ class DeviceWatcherTest : public QObject
 
     void startReader(QProcess &process, const QString &path)
     {
-        process.start(u"sh"_s, {u"-c"_s, uR"(exec 3<"$1" || exit; echo ready; read -r line)"_s, u"reader"_s, path});
+        process.start(u"sh"_s, {u"-c"_s, uR"(exec 3<"$1" || exit; echo ready
+            while read -r action; do
+                case "$action" in
+                    close) exec 3<&- ;;
+                    open) exec 3<"$1" || exit ;;
+                esac
+                echo "$action"
+            done)"_s, u"reader"_s, path});
         QVERIFY(process.waitForReadyRead());
         QCOMPARE(process.readLine(), QByteArray("ready\n"));
     }
@@ -289,6 +322,90 @@ private Q_SLOTS:
         QCOMPARE(showDesktop, AutomaticDestination::Unresolved);
     }
 
+    void historyAcrossIncompleteSnapshot_data()
+    {
+        QTest::addColumn<bool>("useRule");
+        QTest::addColumn<bool>("reopen");
+        QTest::newRow("rule-continuous") << true << false;
+        QTest::newRow("no-rule-continuous") << false << false;
+        QTest::newRow("rule-reopen") << true << true;
+        QTest::newRow("no-rule-reopen") << false << true;
+    }
+
+    void historyAcrossIncompleteSnapshot()
+    {
+        using enum AutomaticDestination;
+        QFETCH(bool, useRule);
+        QFETCH(bool, reopen);
+        const auto first = u"org.example.Reader"_s;
+        const auto second = u"org.example.Second"_s;
+        writeEntry(sandbox.filePath(u"applications/org.example.Reader.desktop"_s));
+        writeEntry(sandbox.filePath(u"applications/org.example.Second.desktop"_s));
+        rebuildDatabase();
+
+        PseudoTerminal firstTerminal;
+        PseudoTerminal secondTerminal;
+        const auto firstPath = firstTerminal.open();
+        const auto secondPath = secondTerminal.open();
+        QVERIFY(!firstPath.isEmpty() && !secondPath.isEmpty());
+        QProcess firstReader;
+        QProcess secondReader;
+        startReader(firstReader, firstPath);
+        startReader(secondReader, secondPath);
+        FocusServer server({{
+            {"org.example.Reader", uint32_t(firstReader.processId())},
+            {"org.example.Second", uint32_t(secondReader.processId())},
+            {"org.example.Other", uint32_t(QCoreApplication::applicationPid())},
+        }});
+        QVERIFY(server.start());
+
+        DeviceWatcher watcher;
+        if (useRule) {
+            watcher.setFocusRules({first});
+        }
+        QSignalSpy observations(&watcher, &DeviceWatcher::applicationsObserved);
+        watcher.addDevicePath(firstPath);
+        QTRY_COMPARE(observations.size(), 1);
+        QCOMPARE(observations.takeFirst().first().toStringList(), QStringList{first});
+        QCOMPARE(watcher.destination(), useRule ? System : Application);
+
+        server.announcePendingWindow();
+        QTRY_VERIFY(server.pendingWindowRequested());
+        watcher.addDevicePath(secondPath);
+        QCOMPARE(watcher.destination(), useRule ? Unresolved : Application);
+        QVERIFY(observations.isEmpty());
+        if (reopen) {
+            firstReader.write("close\n");
+            QVERIFY(firstReader.waitForReadyRead());
+            QCOMPARE(firstReader.readLine(), QByteArray("close\n"));
+            // The second reader stays open, so the destination need not change.
+            watcher.recheck();
+            firstReader.write("open\n");
+            QVERIFY(firstReader.waitForReadyRead());
+            QCOMPARE(firstReader.readLine(), QByteArray("open\n"));
+        }
+        server.completePendingWindow();
+        // The second reader's first observation marks snapshot recovery in both modes.
+        QTRY_COMPARE(observations.size(), 1);
+        auto observed = observations.takeFirst().first().toStringList();
+        observed.sort();
+        const auto expected = reopen ? QStringList{first, second} : QStringList{second};
+        QCOMPARE(observed, expected);
+
+        watcher.removeDevicePath(firstPath);
+        watcher.removeDevicePath(secondPath);
+        QCOMPARE(watcher.destination(), System);
+        watcher.addDevicePath(firstPath);
+        QTRY_COMPARE(observations.size(), 1);
+        QCOMPARE(observations.takeFirst().first().toStringList(), QStringList{first});
+        QCOMPARE(watcher.destination(), useRule ? System : Application);
+
+        firstReader.closeWriteChannel();
+        QVERIFY(firstReader.waitForFinished());
+        secondReader.closeWriteChannel();
+        QVERIFY(secondReader.waitForFinished());
+    }
+
     void routingAndDatabaseChanges()
     {
         using enum AutomaticDestination;
@@ -364,10 +481,12 @@ private Q_SLOTS:
         QCOMPARE(observations.takeFirst().first().toStringList(), QStringList{u"org.example.Second"_s});
         watcher.removeDevicePath(secondPath);
         check(System, false, true);
+        QVERIFY(observations.isEmpty());
         server.remove();
         check(Unresolved, true, false);
         QVERIFY(server.restore());
         check(System, false, false);
+        QVERIFY(observations.isEmpty());
 
         server.focus(0);
         check(Application, true, true);

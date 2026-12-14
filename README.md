@@ -70,7 +70,7 @@ On Plasma Wayland, navigation resumes only when every detected reader qualifies 
 
 The picker lists apps seen using a controller and apps with saved exceptions. **Show all apps** expands the list. The handler saves observed desktop IDs in `ObservedControllerApplications` and exceptions in `FocusAwareApplications` under `[General]` in `plasma-bigscreen-inputhandlerrc`. Observing an app never enables an exception.
 
-Choose **Clear application history** to remove saved observations and keep your exceptions, including exceptions for uninstalled apps. Focus changes alone do not re-add an app that stays identified as a controller reader. It can reappear when it is identified using a controller again, for example after reopening the device, reconnecting a controller, or restarting the input handler.
+Choose **Clear application history** to remove saved observations and keep your exceptions, including exceptions for uninstalled apps. Focus changes and temporary gaps in window information do not re-add an app while the same reader keeps the device open. It can reappear when it is identified using a controller again, for example after reopening the device, reconnecting a controller, or restarting the input handler.
 
 ### Test on a development machine
 
