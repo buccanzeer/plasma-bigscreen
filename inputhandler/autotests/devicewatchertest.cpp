@@ -3,6 +3,7 @@
 
 #include "../devicewatcher.h"
 #include "../processidentity.h"
+#include "../windowfocustracker.h"
 #include "window-management-server.h"
 
 #include <KService>
@@ -94,6 +95,27 @@ public:
             }
         }
         wl_display_flush_clients(m_display.get());
+    }
+
+    void setAppId(size_t index, const char *id)
+    {
+        auto &window = m_windows.at(index);
+        window.appId = id;
+        org_kde_plasma_window_send_app_id_changed(window.resource, id);
+        wl_display_flush_clients(m_display.get());
+    }
+
+    void announceReaderSibling()
+    {
+        m_windows.back().pid = m_windows.front().pid;
+        m_windows.back().appId = "";
+        m_pendingInitialized = true;
+        announcePendingWindow();
+    }
+
+    void identifyReaderSibling()
+    {
+        setAppId(m_windows.size() - 1, m_windows.front().appId);
     }
 
     void announcePendingWindow()
@@ -521,10 +543,15 @@ private Q_SLOTS:
     {
         QTest::addColumn<bool>("useRule");
         QTest::addColumn<bool>("reopen");
-        QTest::newRow("rule-continuous") << true << false;
-        QTest::newRow("no-rule-continuous") << false << false;
-        QTest::newRow("rule-reopen") << true << true;
-        QTest::newRow("no-rule-reopen") << false << true;
+        QTest::addColumn<QString>("gap");
+        for (const auto &gap : {u"pending"_s, u"missing-id"_s, u"sibling-id"_s}) {
+            for (const bool useRule : {true, false}) {
+                for (const bool reopen : {false, true}) {
+                    const QByteArray name = gap.toLatin1() + (useRule ? "-rule" : "-no-rule") + (reopen ? "-reopen" : "-continuous");
+                    QTest::newRow(name.constData()) << useRule << reopen << gap;
+                }
+            }
+        }
     }
 
     void historyAcrossIncompleteSnapshot()
@@ -532,6 +559,7 @@ private Q_SLOTS:
         using enum AutomaticDestination;
         QFETCH(bool, useRule);
         QFETCH(bool, reopen);
+        QFETCH(QString, gap);
         const auto first = u"org.example.Reader"_s;
         const auto second = u"org.example.Second"_s;
         writeEntry(sandbox.filePath(u"applications/org.example.Reader.desktop"_s));
@@ -556,7 +584,7 @@ private Q_SLOTS:
 
         DeviceWatcher watcher;
         if (useRule) {
-            watcher.setFocusRules({first});
+            watcher.setFocusRules({first, second});
         }
         QSignalSpy observations(&watcher, &DeviceWatcher::applicationsObserved);
         watcher.addDevicePath(firstPath);
@@ -564,11 +592,37 @@ private Q_SLOTS:
         QCOMPARE(observations.takeFirst().first().toStringList(), QStringList{first});
         QCOMPARE(watcher.destination(), useRule ? System : Application);
 
-        server.announcePendingWindow();
-        QTRY_VERIFY(server.pendingWindowRequested());
-        watcher.addDevicePath(secondPath);
+        auto *tracker = watcher.findChild<WindowFocusTracker *>();
+        QVERIFY(tracker);
+        QSignalSpy windowChanges(tracker, &WindowFocusTracker::changed);
+        SuppressionPolicy policy;
+        policy.update(watcher.destination(), {});
+        QList<SuppressionPolicy::Decision> decisions;
+        connect(&watcher, &DeviceWatcher::destinationChanged, this, [&](AutomaticDestination destination) {
+            decisions.append(policy.update(destination, {}));
+        });
+        if (gap == u"pending") {
+            server.announcePendingWindow();
+            QTRY_VERIFY(server.pendingWindowRequested());
+            QTRY_VERIFY(!tracker->snapshot().has_value());
+        } else if (gap == u"missing-id") {
+            server.setAppId(0, "");
+            QTRY_VERIFY(!windowChanges.isEmpty());
+            QVERIFY(tracker->snapshot().has_value());
+        } else {
+            server.announceReaderSibling();
+            QTRY_VERIFY(server.pendingWindowRequested());
+            QTRY_VERIFY(tracker->snapshot().value_or(QList<WindowFocus>{}).size() == 4);
+        }
         QCOMPARE(watcher.destination(), useRule ? Unresolved : Application);
         QVERIFY(observations.isEmpty());
+        watcher.addDevicePath(secondPath);
+        if (gap == u"pending") {
+            QVERIFY(observations.isEmpty());
+        } else {
+            QCOMPARE(observations.size(), 1);
+            QCOMPARE(observations.takeFirst().first().toStringList(), QStringList{second});
+        }
         if (reopen) {
             firstReader.write("close\n");
             QVERIFY(firstReader.waitForReadyRead());
@@ -578,14 +632,39 @@ private Q_SLOTS:
             firstReader.write("open\n");
             QVERIFY(firstReader.waitForReadyRead());
             QCOMPARE(firstReader.readLine(), QByteArray("open\n"));
+            watcher.recheck();
         }
-        server.completePendingWindow();
-        // The second reader's first observation marks snapshot recovery in both modes.
-        QTRY_COMPARE(observations.size(), 1);
-        auto observed = observations.takeFirst().first().toStringList();
-        observed.sort();
-        const auto expected = reopen ? QStringList{first, second} : QStringList{second};
-        QCOMPARE(observed, expected);
+        windowChanges.clear();
+        if (gap == u"pending") {
+            server.completePendingWindow();
+        } else if (gap == u"missing-id") {
+            server.setAppId(0, "org.example.Reader");
+        } else {
+            server.identifyReaderSibling();
+        }
+        // The tracker emits after dispatch and the watcher is connected first.
+        QTRY_VERIFY(!windowChanges.isEmpty());
+        QCOMPARE(watcher.destination(), useRule ? System : Application);
+        const int expectedDecisions = useRule ? (reopen && gap != u"pending" ? 4 : 2) : 0;
+        QCOMPARE(decisions.size(), expectedDecisions);
+        for (qsizetype i = 0; i < decisions.size(); ++i) {
+            QCOMPARE(decisions[i].suppressed, i % 2 == 0);
+            QVERIFY(!decisions[i].announce);
+        }
+
+        QStringList expected;
+        if (reopen) {
+            expected.append(first);
+        }
+        if (gap == u"pending") {
+            expected.append(second);
+        }
+        QCOMPARE(observations.size(), expected.isEmpty() ? 0 : 1);
+        if (!expected.isEmpty()) {
+            auto observed = observations.takeFirst().first().toStringList();
+            observed.sort();
+            QCOMPARE(observed, expected);
+        }
 
         watcher.removeDevicePath(firstPath);
         watcher.removeDevicePath(secondPath);
@@ -682,6 +761,15 @@ private Q_SLOTS:
         QVERIFY(server.restore());
         check(System, false, false);
         QVERIFY(observations.isEmpty());
+
+        server.setAppId(0, "org.example.Second");
+        check(Application, true, true);
+        QCOMPARE(observations.size(), 1);
+        QCOMPARE(observations.takeFirst().first().toStringList(), QStringList{u"org.example.Second"_s});
+        server.setAppId(0, "org.example.Reader");
+        check(System, false, true);
+        QCOMPARE(observations.size(), 1);
+        QCOMPARE(observations.takeFirst().first().toStringList(), QStringList{u"org.example.Reader"_s});
 
         server.focus(0);
         check(Application, true, true);

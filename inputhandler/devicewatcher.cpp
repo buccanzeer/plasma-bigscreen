@@ -177,12 +177,17 @@ void DeviceWatcher::updateFromReaders()
         setDestination(automaticDestination(m_readers, m_focusRules, applications, *windows, m_focus->showingDesktop()));
     }
 
+    // Identity can disappear temporarily even in an initialized snapshot.
+    // Retain the last observation for a live reader until a device scan
+    // detects the end of its usage or a different identity is confirmed.
+    m_observedReaders.removeIf([](auto it) {
+        return processStartTime(it.key()) != it.value().startTime;
+    });
     QSet<QString> previousIds;
     for (const auto &reader : std::as_const(m_observedReaders)) {
         previousIds.insert(reader.id);
     }
 
-    ReaderApplications observed;
     QSet<QString> newlyObserved;
     for (auto it = applications.cbegin(); it != applications.cend(); ++it) {
         const auto &candidate = it.value();
@@ -193,7 +198,7 @@ void DeviceWatcher::updateFromReaders()
         // Only inspect identified application processes for the shortlist.
         const bool isReader = m_focusRules.isEmpty() ? readsController(it.key()) : m_readers.value(it.key()) == candidate.startTime;
         if (isReader && processStartTime(it.key()) == candidate.startTime) {
-            observed.insert(it.key(), candidate);
+            m_observedReaders.insert(it.key(), candidate);
             if (!previousIds.contains(candidate.id)) {
                 newlyObserved.insert(candidate.id);
             }
@@ -201,7 +206,6 @@ void DeviceWatcher::updateFromReaders()
     }
     // Report newly identified usage so clearing history stays effective
     // while the same applications continue to hold their devices.
-    m_observedReaders = std::move(observed);
     if (!newlyObserved.isEmpty()) {
         Q_EMIT applicationsObserved(newlyObserved.values());
     }
