@@ -821,14 +821,17 @@ private Q_SLOTS:
         QTest::addColumn<bool>("useRule");
         QTest::addColumn<bool>("reopen");
         QTest::addColumn<QString>("gap");
+        // Each metadata gap must preserve continuous observations with and
+        // without rules. Reopening a device is independent of the gap type;
+        // cover it once in each routing mode rather than repeating the matrix.
         for (const auto &gap : {u"pending"_s, u"missing-id"_s, u"sibling-id"_s}) {
             for (const bool useRule : {true, false}) {
-                for (const bool reopen : {false, true}) {
-                    const QByteArray name = gap.toLatin1() + (useRule ? "-rule" : "-no-rule") + (reopen ? "-reopen" : "-continuous");
-                    QTest::newRow(name.constData()) << useRule << reopen << gap;
-                }
+                const QByteArray name = gap.toLatin1() + (useRule ? "-rule" : "-no-rule");
+                QTest::newRow(name.constData()) << useRule << false << gap;
             }
         }
+        QTest::newRow("pending-reopen-rule") << true << true << u"pending"_s;
+        QTest::newRow("missing-id-reopen-no-rule") << false << true << u"missing-id"_s;
     }
 
     void historyAcrossIncompleteSnapshot()
