@@ -204,8 +204,10 @@ private:
         void org_kde_plasma_window_state_changed(uint32_t state) override
         {
             const bool active = state & QtWayland::org_kde_plasma_window_management::state_active;
-            if (focus.active != active) {
+            const bool minimized = state & QtWayland::org_kde_plasma_window_management::state_minimized;
+            if (focus.active != active || focus.minimized != minimized) {
                 focus.active = active;
+                focus.minimized = minimized;
                 provider->m_dirty = true;
             }
         }

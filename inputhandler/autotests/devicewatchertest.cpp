@@ -105,6 +105,20 @@ public:
         wl_display_flush_clients(m_display.get());
     }
 
+    void setAllMinimized(bool minimized)
+    {
+        m_allMinimized = minimized;
+        if (minimized) {
+            m_active = -1;
+        }
+        for (size_t i = 0; i < m_windows.size(); ++i) {
+            if (auto *resource = m_windows[i].resource) {
+                org_kde_plasma_window_send_state_changed(resource, state(i));
+            }
+        }
+        wl_display_flush_clients(m_display.get());
+    }
+
     void setPid(size_t index, uint32_t pid)
     {
         auto &window = m_windows.at(index);
@@ -171,7 +185,8 @@ public:
 private:
     uint32_t state(size_t index) const
     {
-        return int(index) == m_active ? ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE : 0;
+        return (int(index) == m_active ? ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_ACTIVE : 0)
+            | (m_allMinimized ? ORG_KDE_PLASMA_WINDOW_MANAGEMENT_STATE_MINIMIZED : 0);
     }
 
     static void bind(wl_client *client, void *data, uint32_t version, uint32_t id)
@@ -226,6 +241,7 @@ private:
     wl_global *m_global = nullptr;
     QSocketNotifier m_notifier{QSocketNotifier::Read};
     int m_active = 2;
+    bool m_allMinimized = false;
 };
 
 // The watcher uses the real session bus on a private dbus-run-session.
@@ -821,9 +837,8 @@ private Q_SLOTS:
         QTest::addColumn<bool>("useRule");
         QTest::addColumn<bool>("reopen");
         QTest::addColumn<QString>("gap");
-        // Each metadata gap must preserve continuous observations with and
-        // without rules. Reopening a device is independent of the gap type;
-        // cover it once in each routing mode rather than repeating the matrix.
+        // Cover each gap with and without rules, plus reopening during a gap
+        // in both routing modes, without testing every combination.
         for (const auto &gap : {u"pending"_s, u"missing-id"_s, u"sibling-id"_s}) {
             for (const bool useRule : {true, false}) {
                 const QByteArray name = gap.toLatin1() + (useRule ? "-rule" : "-no-rule");
@@ -958,6 +973,44 @@ private Q_SLOTS:
         QVERIFY(firstReader.waitForFinished());
         secondReader.closeWriteChannel();
         QVERIFY(secondReader.waitForFinished());
+    }
+
+    void minimizedHome()
+    {
+        using enum AutomaticDestination;
+        const auto id = u"org.example.Reader"_s;
+        writeEntry(sandbox.filePath(u"applications/org.example.Reader.desktop"_s));
+        rebuildDatabase();
+        PseudoTerminal terminal;
+        const auto path = terminal.open();
+        QVERIFY(!path.isEmpty());
+        QProcess reader;
+        startReader(reader, path);
+        FocusServer server({{
+            {"org.example.Reader", uint32_t(reader.processId())},
+            {"org.example.Other", uint32_t(QCoreApplication::applicationPid())},
+            {"org.example.Other", uint32_t(QCoreApplication::applicationPid())},
+        }});
+        QVERIFY(server.start());
+        DeviceWatcher watcher;
+        watcher.setFocusRules({id});
+        watcher.addDevicePath(path);
+        QTRY_COMPARE(watcher.destination(), System);
+        auto *tracker = watcher.findChild<WindowFocusTracker *>();
+        QVERIFY(tracker);
+
+        server.focus(-1);
+        QTRY_COMPARE(watcher.destination(), Unresolved);
+        server.setAllMinimized(true);
+        QTRY_COMPARE(watcher.destination(), System);
+        QVERIFY(!tracker->showingDesktop());
+        server.setAllMinimized(false);
+        QTRY_COMPARE(watcher.destination(), Unresolved);
+        server.focus(0);
+        QTRY_COMPARE(watcher.destination(), Application);
+
+        reader.closeWriteChannel();
+        QVERIFY(reader.waitForFinished());
     }
 
     void routingAndDatabaseChanges()

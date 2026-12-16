@@ -148,7 +148,8 @@ AutomaticDestination automaticDestination(const ControllerReaders &readers,
     }
 
     const auto activeWindows = std::ranges::count(windows, true, &WindowFocus::active);
-    const bool focusKnown = activeWindows == 1 || (activeWindows == 0 && showingDesktop);
+    const bool allMinimized = !windows.isEmpty() && std::ranges::all_of(windows, &WindowFocus::minimized);
+    const bool focusKnown = activeWindows == 1 || (activeWindows == 0 && (showingDesktop || allMinimized));
 
     // Suppression is global. A confirmed application takes precedence over uncertainty.
     auto destination = System;

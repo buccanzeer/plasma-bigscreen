@@ -73,6 +73,31 @@ private Q_SLOTS:
         QCOMPARE(automaticDestination(readers, {id}, applications, windows, false), AutomaticDestination::Unresolved);
     }
 
+    void allWindowsMinimized()
+    {
+        using enum AutomaticDestination;
+        const auto pid = QCoreApplication::applicationPid();
+        const auto identity = processIdentity(pid);
+        const auto id = u"org.example.Player"_s;
+        const ControllerReaders readers{{pid, identity.startTime}};
+        const ReaderApplications apps{{pid, {id, identity.startTime}}};
+        QVERIFY(identity.startTime);
+        QList<WindowFocus> windows{{pid, identity.startTime, id, false, false, true}};
+
+        QCOMPARE(automaticDestination(readers, {id}, apps, windows, false), System);
+        windows[0].minimized = false;
+        QCOMPARE(automaticDestination(readers, {id}, apps, windows, false), Unresolved);
+        windows[0].minimized = true;
+        windows.append({identity.parentPid, processStartTime(identity.parentPid), u"org.example.Other"_s, false, false, false});
+        QCOMPARE(automaticDestination(readers, {id}, apps, windows, false), Unresolved);
+        windows[1].minimized = true;
+        QCOMPARE(automaticDestination(readers, {id}, apps, windows, false), System);
+        QCOMPARE(automaticDestination(readers, {}, apps, windows, false), Application);
+        QCOMPARE(automaticDestination(readers, {id}, {}, windows, false), Unresolved);
+        windows[0].active = true;
+        QCOMPARE(automaticDestination(readers, {id}, apps, windows, false), Application);
+    }
+
     void transientIdentity()
     {
         using enum AutomaticDestination;

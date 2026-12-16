@@ -16,6 +16,7 @@ struct WindowFocus {
     QString applicationId;
     bool active;
     bool activeTransient;
+    bool minimized = false;
 };
 
 struct ReaderApplication {
