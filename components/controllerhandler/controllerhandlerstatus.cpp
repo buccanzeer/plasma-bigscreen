@@ -111,6 +111,7 @@ void ControllerHandlerStatus::updateConnectionStatus()
     if (newInputSuppressed != m_inputSuppressed || newInputManuallySuppressed != m_inputManuallySuppressed) {
         m_inputSuppressed = newInputSuppressed;
         m_inputManuallySuppressed = newInputManuallySuppressed;
+        // A connection snapshot is not a takeover event, so do not request an OSD.
         Q_EMIT inputSuppressedChanged(newInputSuppressed, false);
     }
 
