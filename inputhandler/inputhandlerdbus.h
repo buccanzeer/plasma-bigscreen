@@ -10,6 +10,7 @@
 #include <QList>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantList>
 #include <QVariantMap>
 
@@ -27,6 +28,8 @@ class InputHandlerDBus : public QObject, protected QDBusContext
     Q_PROPERTY(bool inputSuppressed READ isInputSuppressed WRITE setInputSuppressed NOTIFY inputSuppressedChanged)
     Q_PROPERTY(bool inputManuallySuppressed READ isInputManuallySuppressed NOTIFY inputSuppressedChanged)
     Q_PROPERTY(bool autoSuppressInput READ autoSuppressInput WRITE setAutoSuppressInput NOTIFY autoSuppressInputChanged)
+    Q_PROPERTY(QStringList observedControllerApplications READ observedControllerApplications NOTIFY observedControllerApplicationsChanged)
+    Q_PROPERTY(QStringList focusAwareApplications READ focusAwareApplications NOTIFY focusAwareApplicationsChanged)
     Q_PROPERTY(bool enabled READ isEnabled WRITE setEnabled NOTIFY enabledChanged)
     Q_PROPERTY(bool gameControllerEnabled READ isGameControllerEnabled WRITE setGameControllerEnabled NOTIFY gameControllerEnabledChanged)
     Q_PROPERTY(bool cecEnabled READ isCecEnabled WRITE setCecEnabled NOTIFY cecEnabledChanged)
@@ -47,6 +50,8 @@ public:
     void setInputSuppressed(bool suppress);
     bool autoSuppressInput() const;
     void setAutoSuppressInput(bool enabled);
+    QStringList observedControllerApplications() const;
+    QStringList focusAwareApplications() const;
 
     bool isEnabled() const;
     void setEnabled(bool enabled);
@@ -69,6 +74,8 @@ public Q_SLOTS:
     // whatever the manual and automatic layers resolve to.
     Q_SCRIPTABLE void beginIgnoreSuppression();
     Q_SCRIPTABLE void endIgnoreSuppression();
+    Q_SCRIPTABLE bool clearControllerApplicationHistory();
+    Q_SCRIPTABLE void setFocusAwareApplication(const QString &applicationId, bool enabled);
     Q_SCRIPTABLE void setControllerEnabled(const QString &uniqueIdentifier, bool enabled);
     Q_SCRIPTABLE void setStartButtonEnabledWhenSuppressed(const QString &uniqueIdentifier, bool enabled);
     Q_SCRIPTABLE bool sendSdlControllerRumble(int lowFreq, int highFreq, int durationMs);
@@ -98,8 +105,11 @@ Q_SIGNALS:
     Q_SCRIPTABLE void sdlControllerRemoved(const QString &name);
     Q_SCRIPTABLE void cecControllerAdded(const QString &name);
     Q_SCRIPTABLE void cecControllerRemoved(const QString &name);
+    // automatic requests an OSD, including when the effective state is already current.
     Q_SCRIPTABLE void inputSuppressedChanged(bool suppressed, bool automatic);
     Q_SCRIPTABLE void autoSuppressInputChanged(bool enabled);
+    Q_SCRIPTABLE void observedControllerApplicationsChanged();
+    Q_SCRIPTABLE void focusAwareApplicationsChanged();
     Q_SCRIPTABLE void homeActionRequested();
     Q_SCRIPTABLE void enabledChanged(bool enabled);
     Q_SCRIPTABLE void gameControllerEnabledChanged(bool enabled);

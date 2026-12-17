@@ -111,7 +111,8 @@ void ControllerHandlerStatus::updateConnectionStatus()
     if (newInputSuppressed != m_inputSuppressed || newInputManuallySuppressed != m_inputManuallySuppressed) {
         m_inputSuppressed = newInputSuppressed;
         m_inputManuallySuppressed = newInputManuallySuppressed;
-        Q_EMIT inputSuppressedChanged(newInputSuppressed, !newInputManuallySuppressed);
+        // A connection snapshot is not a takeover event, so do not request an OSD.
+        Q_EMIT inputSuppressedChanged(newInputSuppressed, false);
     }
 
     if (newEnabled != m_enabled) {
@@ -230,7 +231,7 @@ void ControllerHandlerStatus::onInputSuppressedChanged(bool suppressed, bool aut
         newManuallySuppressed = m_dbusInterface->property("inputManuallySuppressed").toBool();
     }
 
-    if (m_inputSuppressed != suppressed || m_inputManuallySuppressed != newManuallySuppressed) {
+    if (automatic || m_inputSuppressed != suppressed || m_inputManuallySuppressed != newManuallySuppressed) {
         m_inputSuppressed = suppressed;
         m_inputManuallySuppressed = newManuallySuppressed;
         Q_EMIT inputSuppressedChanged(suppressed, automatic);

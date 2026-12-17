@@ -62,6 +62,20 @@ If CEC address detection fails, you can force the HDMI input used on the TV in
 HDMIPort=2 # Default: 0 for automatic detection
 ```
 
+#### Background controller applications
+
+Some apps keep the controller open after you switch away. In **Settings → Input → Input suppression**, leave automatic suppression on, choose an application and enable **Ignore this application in the background**. Turn the switch off to remove the exception. An app that still acts on background input may respond at the same time as the desktop.
+
+On Plasma Wayland, navigation resumes only when every detected reader qualifies for an exception. A focused app, a focused game launched by the reader, or uncertain window identity keeps navigation suppressed. If no application is active, navigation also resumes when every reported window is minimized. Manual suppression and the Home overlay retain their existing precedence. When a helper owns the window, Bigscreen first checks the reader against the desktop entry's resolved executable and launch arguments as expanded without files or URLs. This command check requires every expanded argument to be an absolute path, because the current directory cannot establish where a relative command started. If the entry declares a working directory, the reader's current directory must agree with it. Bare commands resolve through the handler's PATH. Conflicting desktop IDs leave attribution unresolved.
+
+For a launcher that starts a different executable, Bigscreen can also check the launch recorded by the systemd user manager. The controller reader and its helper must belong to the same active transient application service or scope, and the unit's source must match the installed desktop file. Launching an application from Bigscreen can provide this information when the session uses systemd application units.
+
+A service's main process can qualify directly. For a child of a bootstrap process or a scope member, Bigscreen also checks the application's PID file and open named pipe. It recognizes the layout `~/.<desktop-id>/<desktop-id>.pid` and `~/.<desktop-id>/<desktop-id>.pipe`, as used by packaged Steam. An application launched another way, or a game sharing the launcher's service, may lack this evidence. Bigscreen keeps navigation suppressed when it cannot verify every reader.
+
+The picker lists apps seen using a controller and apps with saved exceptions. **Show all apps** expands the list. The handler saves observed desktop IDs in `ObservedControllerApplications` and exceptions in `FocusAwareApplications` under `[General]` in `plasma-bigscreen-inputhandlerrc`. Observing an app never enables an exception.
+
+Choose **Clear application history** to remove saved observations and keep your exceptions, including exceptions for uninstalled apps. Focus changes and temporary gaps in window information do not re-add an app while the same reader keeps the device open. It can reappear when it is identified using a controller again, for example after reopening the device, reconnecting a controller, or restarting the input handler. A confirmed change of application identity can also produce a new observation.
+
 ### Test on a development machine
 
 It is recommended to use `kde-builder` to build this from source.
@@ -91,6 +105,7 @@ See [this wiki page](https://invent.kde.org/plasma/plasma-bigscreen/-/wikis/Buil
 - Notifications
 - PlasmaQuick
 - KIO
+- KService
 - Wayland
 - WindowSystem
 - [KDE Connect](https://invent.kde.org/network/kdeconnect-kde)
@@ -98,6 +113,7 @@ See [this wiki page](https://invent.kde.org/plasma/plasma-bigscreen/-/wikis/Buil
 
 ### Other dependencies
 
+- Plasma Wayland Protocols, wayland-scanner and Qt Wayland Scanner Tools
 - QCoro
 - SDL (for game controller support)
 - libcec (optional: for TV Controller support)

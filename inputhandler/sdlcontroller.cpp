@@ -74,7 +74,7 @@ static QString gamepadUniqueIdentifier(SDL_Gamepad *gamepad, SDL_JoystickID inst
 SdlController::SdlController()
     : QObject()
 {
-    m_autoSuppressInput = InputHandlerSettings::self()->autoSuppressInput();
+    m_controls.automatic = InputHandlerSettings::self()->autoSuppressInput();
 
     // Initialize SDL3 gamepad subsystem
     if (!s_sdlInitialized) {
@@ -91,11 +91,19 @@ SdlController::SdlController()
 
     // Watch for other processes listening to the controller
     m_deviceWatcher = new DeviceWatcher(this);
-    connect(m_deviceWatcher, &DeviceWatcher::otherProcessesChanged, this, [this](bool othersUsing) {
-        qInfo() << "Other processes using device:" << othersUsing;
-
-        updateAutomaticSuppression();
+    connect(InputHandlerSettings::self(), &InputHandlerSettings::focusAwareApplicationsChanged, this, &SdlController::updateFocusRules);
+    connect(m_deviceWatcher, &DeviceWatcher::applicationsObserved, this, [](const QStringList &applications) {
+        auto *settings = InputHandlerSettings::self();
+        auto observed = settings->observedControllerApplications();
+        observed.append(applications);
+        observed.removeDuplicates();
+        if (observed != settings->observedControllerApplications()) {
+            observed.sort();
+            settings->setObservedControllerApplications(observed);
+            settings->save();
+        }
     });
+    updateFocusRules();
 
     // Set up polling timer
     m_pollTimer = new QTimer(this);
@@ -112,6 +120,13 @@ SdlController::SdlController()
         }
         SDL_free(gamepadIds);
     }
+
+    // Seed from the devices found at startup.
+    m_suppressionPolicy.resetHistory();
+    connect(m_deviceWatcher, &DeviceWatcher::destinationChanged, this, [this] {
+        applySuppressionState();
+    });
+    applySuppressionState();
 
     // Do an initial poll shortly after startup
     QTimer::singleShot(100, this, &SdlController::poll);
@@ -170,88 +185,87 @@ bool SdlController::hasConnectedControllers() const
     return !m_devices.isEmpty();
 }
 
-void SdlController::applySuppressionState(bool automatic)
+void SdlController::applySuppressionState(bool manualChanged)
 {
-    bool effective;
-    if (m_ignoreSuppression) {
-        effective = false;
-    } else if (m_manualSuppressInput) {
-        // Manual mode only ever means "forced on"; setSuppressInput(false) clears it.
-        effective = true;
-    } else {
-        effective = m_autoSuppressInput && m_deviceWatcher && m_deviceWatcher->hasOtherProcesses();
-    }
+    using enum AutomaticDestination;
+    const auto destination = m_deviceWatcher ? m_deviceWatcher->destination() : System;
+    const auto [effective, announce] = m_suppressionPolicy.update(destination, m_controls);
 
-    if (effective == m_suppressInput) {
-        return;
+    const bool effectiveChanged = effective != m_suppressInput;
+    if (effectiveChanged) {
+        m_suppressInput = effective;
+        if (effective) {
+            releasePressedInput();
+        }
+        const char *cause = m_controls.home ? "Home override"
+            : m_controls.manual             ? "manual"
+            : !m_controls.automatic         ? "automatic detection disabled"
+            : destination == Unresolved     ? "unresolved automatic destination"
+                                            : "confirmed automatic destination";
+        qInfo() << "SDL input suppression:" << (effective ? "enabled" : "disabled") << '(' << cause << ')';
     }
-
-    m_suppressInput = effective;
-    if (m_suppressInput) {
-        releasePressedInput();
+    if (effectiveChanged || manualChanged || announce) {
+        Q_EMIT isSuppressInputChanged(effective, announce);
     }
-    Q_EMIT isSuppressInputChanged(m_suppressInput, automatic);
-    qInfo() << (automatic ? "SDL input suppression (auto):" : "SDL input suppression (manual):")
-            << (m_suppressInput ? "enabled" : "disabled");
 }
 
 void SdlController::setSuppressInput(bool suppress)
 {
-    if (m_manualSuppressInput == suppress) {
+    if (m_controls.manual == suppress) {
         return;
     }
-    m_manualSuppressInput = suppress;
+    m_controls.manual = suppress;
 
-    const bool oldEffective = m_suppressInput;
-    applySuppressionState(false);
-    if (m_suppressInput == oldEffective) {
-        // The manual layer changed without changing the effective state (e.g. while
-        // suppression is ignored); still notify, isManualSuppressInput() shares this signal.
-        Q_EMIT isSuppressInputChanged(m_suppressInput, false);
-    }
+    applySuppressionState(true);
 }
 
 void SdlController::beginIgnoreSuppression()
 {
-    m_ignoreSuppression = true;
-    applySuppressionState(false);
+    m_controls.home = true;
+    applySuppressionState();
 }
 
 void SdlController::endIgnoreSuppression()
 {
-    if (!m_ignoreSuppression) {
+    if (!m_controls.home) {
         return;
     }
 
-    m_ignoreSuppression = false;
-
-    // An inotify edge may have been missed while suppression was ignored.
+    // Recheck while the override still owns input. Otherwise the synchronous
+    // reader update can announce an automatic takeover before restoration.
     if (m_deviceWatcher) {
         m_deviceWatcher->recheck();
     }
 
-    applySuppressionState(false);
+    m_controls.home = false;
+    applySuppressionState();
 }
 
 void SdlController::setAutoSuppressInput(bool enabled)
 {
-    if (m_autoSuppressInput == enabled) {
+    if (m_controls.automatic == enabled) {
         return;
     }
 
-    m_autoSuppressInput = enabled;
+    m_controls.automatic = enabled;
 
     auto *settings = InputHandlerSettings::self();
     settings->setAutoSuppressInput(enabled);
     settings->save();
 
-    updateAutomaticSuppression();
+    updateFocusRules();
     Q_EMIT autoSuppressInputChanged(enabled);
 }
 
-void SdlController::updateAutomaticSuppression()
+void SdlController::updateFocusRules()
 {
-    applySuppressionState(true);
+    // A settings change starts a fresh comparison, including when the
+    // watcher publishes synchronously or Home currently owns input.
+    m_suppressionPolicy.resetHistory();
+    if (m_deviceWatcher) {
+        m_deviceWatcher->setFocusRules(m_controls.automatic ? InputHandlerSettings::focusAwareApplications() : QStringList{});
+    }
+    applySuppressionState();
 }
 
 void SdlController::releasePressedInput()

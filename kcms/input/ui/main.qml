@@ -21,6 +21,8 @@ Bigscreen.ScrollablePage {
     rightPadding: Kirigami.Units.smallSpacing
     bottomPadding: Kirigami.Units.smallSpacing
 
+    property bool restoreSuppressionFocus: false
+
     readonly property bool tvRemoteConnected: hasControllerType("cec")
     readonly property var connectedGameControllers: controllersByType("gameController")
 
@@ -76,7 +78,12 @@ Bigscreen.ScrollablePage {
     onActiveFocusChanged: {
         if (activeFocus) {
             kcm.refresh();
-            inputEnabledDelegate.forceActiveFocus();
+            if (restoreSuppressionFocus && suppressionDelegate.enabled && suppressionDelegate.visible) {
+                suppressionDelegate.forceActiveFocus();
+            } else {
+                inputEnabledDelegate.forceActiveFocus();
+            }
+            restoreSuppressionFocus = false;
         }
     }
 
@@ -190,9 +197,9 @@ Bigscreen.ScrollablePage {
             visible: kcm.serviceAvailable && root.connectedGameControllers.length > 0
 
             property Item upDelegate: (visible && enabled) ? gameControllerDelegate : hdmiPortDelegate.upDelegate
-            property Item downDelegate: (visible && enabled) ? gameControllerDelegate : autoSuppressDelegate.downDelegate
+            property Item downDelegate: (visible && enabled) ? gameControllerDelegate : suppressionDelegate.downDelegate
             KeyNavigation.up: hdmiPortDelegate.upDelegate
-            KeyNavigation.down: autoSuppressDelegate.downDelegate
+            KeyNavigation.down: suppressionDelegate.downDelegate
 
             onCheckedChanged: {
                 if (kcm.gameControllerEnabled !== checked) {
@@ -201,23 +208,21 @@ Bigscreen.ScrollablePage {
             }
         }
 
-        Bigscreen.SwitchDelegate {
-            id: autoSuppressDelegate
-            text: i18n("Automatic input suppression")
-            description: i18n("Stop controller navigation while another app is using a controller")
-            checked: kcm.autoSuppressInput
+        Bigscreen.ButtonDelegate {
+            id: suppressionDelegate
+            text: i18n("Input suppression")
+            icon.name: "preferences-input-gamepad"
             enabled: kcm.enabled && kcm.gameControllerEnabled
-            visible: kcm.serviceAvailable && root.connectedGameControllers.length > 0
+            visible: kcm.serviceAvailable
 
-            property Item upDelegate: (visible && enabled) ? autoSuppressDelegate : gameControllerDelegate.upDelegate
-            property Item downDelegate: (visible && enabled) ? autoSuppressDelegate : gameControllersView.downDelegate
+            property Item upDelegate: (visible && enabled) ? suppressionDelegate : gameControllerDelegate.upDelegate
+            property Item downDelegate: (visible && enabled) ? suppressionDelegate : gameControllersView.downDelegate
             KeyNavigation.up: gameControllerDelegate.upDelegate
             KeyNavigation.down: gameControllersView.downDelegate
 
-            onCheckedChanged: {
-                if (kcm.autoSuppressInput !== checked) {
-                    kcm.autoSuppressInput = checked;
-                }
+            onClicked: {
+                root.restoreSuppressionFocus = true;
+                kcm.push("InputSuppressionPage.qml");
             }
         }
 
@@ -237,9 +242,9 @@ Bigscreen.ScrollablePage {
             currentIndex: 0
             visible: count > 0
 
-            property Item upDelegate: (visible && enabled) ? gameControllersView : autoSuppressDelegate.upDelegate
+            property Item upDelegate: (visible && enabled) ? gameControllersView : suppressionDelegate.upDelegate
             property Item downDelegate: (visible && enabled) ? gameControllersView : null
-            KeyNavigation.up: autoSuppressDelegate.upDelegate
+            KeyNavigation.up: suppressionDelegate.upDelegate
 
             delegate: controllerDelegate
         }

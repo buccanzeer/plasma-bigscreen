@@ -13,6 +13,7 @@
 
 #include "device.h"
 #include "devicewatcher.h"
+#include "focussuppressionpolicy.h"
 
 #include <SDL3/SDL.h>
 
@@ -100,11 +101,11 @@ public:
     void setAutoSuppressInput(bool enabled);
     bool autoSuppressInput() const
     {
-        return m_autoSuppressInput;
+        return m_controls.automatic;
     }
     bool isManualSuppressInput() const
     {
-        return m_manualSuppressInput;
+        return m_controls.manual;
     }
 
     bool sendRumble(uint16_t lowFreq, uint16_t highFreq, uint32_t durationMs);
@@ -112,7 +113,7 @@ public:
 Q_SIGNALS:
     void controllerAdded(const QString &name);
     void controllerRemoved(const QString &name);
-    void isSuppressInputChanged(bool suppressed, bool automatic); // automatic - whether it was changed by the DeviceWatcher
+    void isSuppressInputChanged(bool suppressed, bool automatic); // automatic requests an automatic takeover message
     void autoSuppressInputChanged(bool enabled);
 
 private Q_SLOTS:
@@ -122,16 +123,15 @@ private:
     void addDevice(SDL_JoystickID instanceId);
     void removeDevice(SDL_JoystickID instanceId);
     void releasePressedInput();
-    void updateAutomaticSuppression();
+    void updateFocusRules();
     // Resolve the layers - ignore-suppression, manual, automatic - and apply the result.
-    void applySuppressionState(bool automatic);
+    void applySuppressionState(bool manualChanged = false);
 
     QMap<SDL_JoystickID, SdlDevice *> m_devices;
     QTimer *m_pollTimer = nullptr;
     bool m_suppressInput = false;
-    bool m_autoSuppressInput = true;
-    bool m_manualSuppressInput = false; // Manually set via D-Bus
-    bool m_ignoreSuppression = false; // Scoped request to ignore suppression, outranks manual and automatic
+    SuppressionControls m_controls;
+    SuppressionPolicy m_suppressionPolicy;
     SDL_JoystickID m_lastActiveInstanceId = -1;
     DeviceWatcher *m_deviceWatcher = nullptr;
 

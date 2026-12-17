@@ -21,6 +21,8 @@
         <entry name="autoSuppressInput" key="AutoSuppressInput" type="Bool">
             <default>true</default>
         </entry>
+        <entry name="observedControllerApplications" key="ObservedControllerApplications" type="StringList" />
+        <entry name="focusAwareApplications" key="FocusAwareApplications" type="StringList" />
         <entry name="disabledControllers" key="DisabledControllers" type="StringList">
             <default></default>
         </entry>
